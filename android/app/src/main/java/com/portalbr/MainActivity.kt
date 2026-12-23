@@ -748,6 +748,7 @@ private fun HomeScreen(
     var rOut by remember { mutableStateOf(Reminders.remindOut(ctx)) }
     var showAbsence by remember { mutableStateOf(false) }
     var showOvertime by remember { mutableStateOf(false) }
+    var showCalendar by remember { mutableStateOf(false) }
     var overtimeReason by remember { mutableStateOf("") }
     val scheduleDate = LocalDate.now(Config.ZONE)
     val effectiveWorkEnd = WorkSchedule.endTime(scheduleDate, emp.workEnd, emp.shiftLabel)
@@ -971,36 +972,37 @@ private fun HomeScreen(
                 0 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         BrandHeader("RUANG KARYAWAN")
-                        TextButton(onClick = onLogout) { Text("Keluar", color = Muted) }
+                        TextButton(onClick = { showCalendar = true }) { Text("▦  KALENDER", color = Teal, fontWeight = FontWeight.Bold) }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Selamat datang, ${emp.name}", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("${emp.position} · ${emp.shiftLabel.uppercase()} · ${effectiveWorkStart}–${effectiveWorkEnd} WIB", color = Muted)
+                    val todayHoliday = holidayRows.firstOrNull { it["date"]?.toString() == scheduleDate.toString() }
+                    val todayIsRed = scheduleDate.dayOfWeek == java.time.DayOfWeek.SUNDAY || todayHoliday != null
+                    val dateColor = if (todayIsRed) androidx.compose.ui.graphics.Color(0xFFB42318) else Navy
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Selamat Datang,", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("${emp.name} - ${emp.position}", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(scheduleDate.format(DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy", Locale("id", "ID"))).replaceFirstChar { it.titlecase(Locale("id", "ID")) }, color = dateColor, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
-                    Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(19.dp), verticalArrangement = Arrangement.spacedBy(13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("KEHADIRAN HARI INI", color = androidx.compose.ui.graphics.Color(0xFFB7DAD5), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            Text(if (inTs == null) "Belum absen masuk" else if (outTs == null) "Anda sudah masuk" else "Hari kerja selesai", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 AttendanceTime("MASUK", inTs?.let { Repo.fmt(it) } ?: "—", Modifier.weight(1f))
                                 AttendanceTime("PULANG", outTs?.let { Repo.fmt(it) } ?: "—", Modifier.weight(1f))
                             }
-                            if (inTs != null) { val l = Repo.lateMinutes(inTs, WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel)); if (l > 0) Text("Terlambat $l menit", color = androidx.compose.ui.graphics.Color(0xFFFFD7A0)) }
-                            Text("Gunakan tombol ABSEN di tengah menu bawah untuk absen masuk atau pulang. Verifikasi lokasi dan wajah dilakukan sebelum absensi disimpan.", color = androidx.compose.ui.graphics.Color(0xFFD9E2EC), style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("PENGAJUAN IZIN", fontWeight = FontWeight.Bold) }
+                            if (inTs != null) {
+                                val l = Repo.lateMinutes(inTs, WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel))
+                                if (l > 0) Text("Terlambat $l menit", color = androidx.compose.ui.graphics.Color(0xFFB42318), fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
-                    EmployeeMonthlyCalendar(
-                        emp = emp,
-                        month = calendarMonth,
-                        selectedDate = selectedCalendarDate,
-                        rows = holidayRows,
-                        loading = calendarLoading,
-                        error = calendarError,
-                        onPreviousMonth = { val newMonth = calendarMonth.minusMonths(1); calendarMonth = newMonth; selectedCalendarDate = newMonth },
-                        onNextMonth = { val newMonth = calendarMonth.plusMonths(1); calendarMonth = newMonth; selectedCalendarDate = newMonth },
-                        onSelectDate = { selectedCalendarDate = it }
-                    )
+                    if (outTs == null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = { if (inTs == null) onIn() else onOut() }, enabled = !(inTs != null && clockOutLocked), modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Teal)) {
+                                Text(if (inTs == null) "ABSEN MASUK" else "ABSEN PULANG")
+                            }
+                            if (afterWorkEnd) Button(onClick = { showOvertime = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFB45309))) { Text("AJUKAN LEMBUR") }
+                        }
+                    }
+                    OutlinedButton(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("PENGAJUAN IZIN", fontWeight = FontWeight.Bold) }
                     if (emp.isCoordinator) {
                         Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
@@ -1064,13 +1066,7 @@ private fun HomeScreen(
                                         }
                                         otStatus == "rejected" -> Text("Pengajuan lembur ditolak Mandor. Silakan hubungi Mandor/HR.", color = androidx.compose.ui.graphics.Color(0xFFB42318), fontWeight = FontWeight.SemiBold)
                                         otStatus == "completed" -> Text("Lembur selesai · tercatat untuk HRD", color = Navy, fontWeight = FontWeight.SemiBold)
-                                        else -> {
-                                            Text("Anda telah melewati jam absen, apakah anda lembur?", color = Navy, fontWeight = FontWeight.SemiBold)
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Button(onClick = { if (inTs == null) onIn() else onOut() }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Teal)) { Text("ABSEN") }
-                                                Button(onClick = { showOvertime = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFB45309))) { Text("AJUKAN LEMBUR") }
-                                            }
-                                        }
+                                        else -> Text("Pilih ABSEN PULANG atau AJUKAN LEMBUR pada tombol di bagian atas.", color = Muted, style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }
@@ -1126,6 +1122,13 @@ private fun HomeScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rOut, { rOut = it; Reminders.setRemindOut(ctx, it) }); Text("Ingatkan jam pulang: mengikuti jadwal ${emp.shiftLabel.uppercase()}; Minggu tanpa notifikasi", color = Ink, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
+                    Text(
+                        "Versi Android ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
+                        color = Muted,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
                 }
                 7 -> {
                     BrandHeader("TUGAS MANDOR")
@@ -1177,6 +1180,22 @@ private fun HomeScreen(
         }
     }
     }
+    if (showCalendar) AlertDialog(
+        onDismissRequest = { showCalendar = false },
+        title = { Text("Kalender Kehadiran", color = Navy, fontWeight = FontWeight.Bold) },
+        text = {
+            Box(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                EmployeeMonthlyCalendar(
+                    emp = emp, month = calendarMonth, selectedDate = selectedCalendarDate,
+                    rows = holidayRows, loading = calendarLoading, error = calendarError,
+                    onPreviousMonth = { val m = calendarMonth.minusMonths(1); calendarMonth = m; selectedCalendarDate = m },
+                    onNextMonth = { val m = calendarMonth.plusMonths(1); calendarMonth = m; selectedCalendarDate = m },
+                    onSelectDate = { selectedCalendarDate = it }
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { showCalendar = false }) { Text("Tutup") } }
+    )
     if (showOvertime) AlertDialog(onDismissRequest = { showOvertime = false }, title = { Text("Pengajuan Lembur") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(value = overtimeReason, onValueChange = { overtimeReason = it }, label = { Text("Pekerjaan") }, minLines = 3)
@@ -1414,10 +1433,10 @@ private fun UnifiedRequestDialog(
 
 @Composable
 private fun AttendanceTime(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(modifier, color = androidx.compose.ui.graphics.Color(0xFF243B53), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
+    Surface(modifier, color = androidx.compose.ui.graphics.Color(0xFFF0F5F4), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(label, color = androidx.compose.ui.graphics.Color(0xFFB7DAD5), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            Text(value, color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(label, color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            Text(value, color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
     }
 }
