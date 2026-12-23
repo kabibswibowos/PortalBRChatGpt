@@ -1,19 +1,14 @@
-# Belgindo Attend / Portal BR — Paket v1.4.13 Build 22
+# Belgindo Attend — v1.4.14 Build 23
 
-Paket ini adalah satu paket sumber lengkap untuk rilis `1.4.13` (`versionCode 22`).
+Arsip lengkap source project untuk rilis 1.4.14 Build 23.
 
-## Perubahan utama
-Lihat `CHANGELOG_v1.4.13.md`. Fokus rilis ini adalah penyederhanaan Dashboard Android, penempatan tombol absensi/lembur di area atas, dan kalender dalam dialog.
+- Android versionName: `1.4.14`
+- Android versionCode: `23`
+- Detail perubahan: `CHANGELOG_v1.4.14.md`
 
-## Sinkronisasi versi
-Versi Android ditetapkan di `android/android/app/build.gradle.kts`. Label pada Pengaturan membaca `BuildConfig.VERSION_NAME` dan `BuildConfig.VERSION_CODE`, sehingga tidak perlu mengubah label secara manual.
+Pastikan perubahan server Function pada folder `android/server/functions/api/` ikut dideploy ke Appwrite agar validasi waktu izin terlambat berlaku di server. Untuk audit keputusan HR, set environment variable `BELGINDO_HR_OPERATOR` pada lingkungan Desktop dengan nama operator HR yang sesuai. Jika tidak diset, aplikasi hanya mencatat akun OS dan host sebagai jejak yang belum terverifikasi.
 
-## Cara menggunakan
-1. Cadangkan repository GitHub yang sekarang.
-2. Ganti isi repository dengan seluruh isi ZIP ini (jangan menumpuk file lama secara selektif).
-3. Commit dan jalankan workflow GitHub Actions seperti biasa.
-4. Pastikan hasil build menunjukkan `1.4.13` / Build `22`.
-5. Uji login, absen masuk, absen pulang, pengajuan izin, pengajuan lembur, kalender, dan pengingat sebelum rilis ke karyawan.
+Build APK dan deployment Appwrite harus dijalankan serta diuji pada lingkungan proyek Anda.
 
-## Batas verifikasi
-Paket belum dibuild di lingkungan ini. Temuan audit keamanan biometrik server dan kredensial HR Desktop masih terbuka; lihat changelog.
+## Revisi UI Dashboard 1.4.14
+Rilis ini mempertahankan fondasi Build23 dan hanya mengubah tampilan dashboard sesuai CHANGELOG_UI_ONLY_v1.4.14.md. Versi tetap 1.4.14 / Build23.
