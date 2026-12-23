@@ -68,7 +68,7 @@ def jadwal(r, tgl):
     wd, label = tgl.isoweekday(), label_shift(r.get('shiftLabel') or r.get('jadwal'))
     mulai, selesai = r.get('workStart') or '08:00', r.get('workEnd') or '16:00'
     hari = [int(x) for x in lj(r.get('workDays'), []) if str(x).isdigit()]
-    if wd == 7 or (hari and wd not in hari):
+    if (hari and wd not in hari) or (not hari and wd == 7):
         return {'label': label, 'startTime': mulai, 'endTime': selesai, 'workDay': False}
     if label != 'normal':
         pasang = {('shift1', 0): ('06:00', '14:00'), ('shift2', 0): ('14:00', '22:00'),
