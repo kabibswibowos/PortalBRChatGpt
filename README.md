@@ -31,12 +31,13 @@ Firebase Functions, Firestore, dan Supabase bukan lagi backend aktif proyek ini.
 2. Muat profil dan konfigurasi kantor melalui aksi `saya`.
 3. Uji pendaftaran KTP melalui `daftar`.
 4. Uji konfirmasi wawancara melalui `konfirmasi`, lalu unggah foto master melalui `unggah` dan simpan embedding melalui `wajah`.
-5. Uji absensi melalui `absen`; server memvalidasi perangkat, umur lokasi, radius, akurasi, skor wajah, dan liveness.
+5. Uji absensi melalui `absen`; server memvalidasi perangkat, umur/akurasi GPS, radius khusus check-in, dan ambang skor yang dikirim aplikasi. Check-out tidak dibatasi radius kantor agar karyawan dapat absen pulang dari perjalanan atau rumah.
 6. Uji `hariIni`, `riwayat`, `libur`, `pemberitahuan`, izin, izin terlambat, dan lembur.
 7. Pastikan Desktop HR membaca absensi, pengajuan, lampiran, dan keputusan yang sama.
 
 ## Catatan penting
-- Radius kantor dan akurasi GPS berasal dari `dok/office`; skrip skema tidak boleh menimpa pengaturan HR.
+- Radius kantor dan akurasi GPS berasal dari `dok/office`; skrip skema tidak boleh menimpa pengaturan HR. Radius hanya diberlakukan pada check-in, bukan check-out.
+- Skor kemiripan dan anti-spoof saat ini dihitung di APK lalu dikirim ke Function. Function memeriksa rentang dan ambangnya, tetapi belum menjalankan ulang model biometrik dari foto di server. Karena itu, APK yang dimodifikasi masih berpotensi memalsukan skor; jangan menganggap ini sebagai verifikasi biometrik server-side yang tahan manipulasi.
 - Default radius 100 meter dan akurasi maksimum 50 meter hanya nilai awal, bukan nilai yang dipaksakan pada data kantor.
 - Notifikasi belum menggunakan FCM aktif; tab notifikasi membaca tabel Appwrite `pemberitahuan`.
 - Jangan membagikan `apikey.txt`, kredensial Appwrite, atau keystore.

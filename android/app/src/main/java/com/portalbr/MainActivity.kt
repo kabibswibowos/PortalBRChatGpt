@@ -37,6 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -125,13 +129,26 @@ private fun AppRoot(activity: Activity) {
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permsOk = hasCore(ctx) }
     LaunchedEffect(Unit) { if (!permsOk) permLauncher.launch(needed()) }
 
-    if (!guard.ok) { Centered("Aplikasi Tidak Dapat Berjalan", guard.message()) { OutlinedButton({ guard = SecurityGuard.check(ctx) }) { Text("Periksa lagi") } }; return }
+    if (!guard.ok) {
+        Centered("Aplikasi Tidak Dapat Berjalan", guard.message()) {
+            OutlinedButton({
+                scope.launch {
+                    // Ambil lokasi baru: hanya hasil lokasi valid non-mock yang dapat
+                    // menghapus latch mock dari pemeriksaan sebelumnya.
+                    runCatching { Geo.currentLocation(ctx) }
+                    guard = SecurityGuard.check(ctx)
+                }
+            }) { Text("Periksa lagi") }
+        }
+        return
+    }
     if (!permsOk) { Centered("Izin Diperlukan", "Aplikasi membutuhkan izin Kamera dan Lokasi untuk absensi.") { Button({ permLauncher.launch(needed()) }) { Text("Berikan izin") } }; return }
 
     var screen by remember { mutableStateOf<Screen>(Screen.Loading) }
     var office by remember { mutableStateOf(OfficeConfig()) }
     var capture by remember { mutableStateOf<Mode?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var floatingNotice by remember { mutableStateOf<String?>(null) }
     val floatingSnackbar = remember { SnackbarHostState() }
@@ -193,26 +210,32 @@ private fun AppRoot(activity: Activity) {
     }
 
     suspend fun refresh() {
-        val u = Repo.loadUser()
-        if (u == null) { screen = Screen.Login; return }
+        if (refreshing) return
+        refreshing = true
         try {
-            // Profil adalah sumber status login. Jangan gagalkan login hanya karena
-            // endpoint konfigurasi kantor belum ter-deploy pada Function lama.
-            val e = Repo.employee(u.uid)
-            office = runCatching { Repo.office() }.getOrElse { OfficeConfig() }
-            Reminders.setUid(ctx, u.uid)
-            when {
-                e == null -> { draft = draft.copy(name = draft.name.ifBlank { u.displayName ?: "" }); screen = Screen.Register }
-                e.status == "pending" -> screen = Screen.Pending(e)
-                e.status == "invited" -> screen = Screen.Invited(e)
-                e.status == "face_ready" -> screen = Screen.FaceReady(e)
-                !e.active -> screen = Screen.Pending(e)
-                else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
+            val u = Repo.loadUser()
+            if (u == null) { screen = Screen.Login; return }
+            try {
+                // Satu request bootstrap mengambil profil, konfigurasi kantor,
+                // dan status penolakan agar ON_RESUME tidak menggandakan request.
+                val (e, officeConfig, rejection) = Repo.bootstrap(u.uid)
+                office = officeConfig
+                Reminders.setUid(ctx, u.uid)
+                when {
+                    rejection != null -> screen = Screen.Rejected(rejection)
+                    e == null -> { draft = draft.copy(name = draft.name.ifBlank { u.displayName ?: "" }); screen = Screen.Register }
+                    e.status == "pending" -> screen = Screen.Pending(e)
+                    e.status == "invited" -> screen = Screen.Invited(e)
+                    e.status == "face_ready" -> screen = Screen.FaceReady(e)
+                    !e.active -> screen = Screen.Pending(e)
+                    else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
+                }
+            } catch (e: Exception) {
+                // Kegagalan baca server bukan kegagalan autentikasi.
+                notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
             }
-        } catch (e: Exception) {
-            // A server read failure is not an authentication failure. Keep the
-            // current screen/session; only a null Appwrite user may route to Login.
-            notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
+        } finally {
+            refreshing = false
         }
     }
     LaunchedEffect(Unit) { refresh() }
@@ -250,7 +273,6 @@ private fun AppRoot(activity: Activity) {
         val ktp = ktpImage
         if (ktp == null) { notice = "Foto KTP belum ada. Kembali ke formulir dan pilih atau ambil foto KTP."; return@launch }
         busy = true
-        var uploadedKtpPath: String? = null
         try {
                         Repo.createEmployee(u.uid, mapOf(
                 "name" to NameFmt.title(draft.name.trim()), "email" to (u.email ?: ""), "phone" to draft.phone.trim(),
@@ -273,7 +295,6 @@ private fun AppRoot(activity: Activity) {
             refresh()
             notice = "Pendaftaran berhasil dikirim untuk diperiksa HR. Belum ada data biometrik wajah yang diambil. Tunggu kabar HR mengenai tahap selanjutnya."
         } catch (e: Exception) {
-            uploadedKtpPath?.let { path -> try { Repo.cleanupUnreferencedPhoto(path) } catch (_: Exception) { } }
             notice = "Pendaftaran gagal dikirim. Silakan periksa koneksi dan coba kembali."
         } finally { busy = false }
     }
@@ -301,7 +322,7 @@ private fun AppRoot(activity: Activity) {
         if (emp.deviceId.isNotBlank() && emp.deviceId != androidId()) { notice = "Akun ini terdaftar pada perangkat lain. Hubungi HR (${office.hrContact}) untuk memindahkan perangkat."; return@launch }
         busy = true
         try {
-            office = Repo.office()
+            // office sudah diambil bersama profil melalui Repo.bootstrap() saat refresh/login.
             val loc = Geo.currentLocation(ctx)
             guard = SecurityGuard.check(ctx)
             if (!guard.ok) return@launch
@@ -361,7 +382,14 @@ private fun AppRoot(activity: Activity) {
                 notice = "Data lokasi sudah kedaluwarsa saat verifikasi wajah. Silakan ulangi absensi agar lokasi diperbarui."
                 return@launch
             }
-            val best = r.embeddings.maxOf { e -> emp.face.maxOfOrNull { FaceEngine.cosine(e, it) } ?: -1f }
+            // Data biometrik kosong/rusak tidak boleh membuat aplikasi crash.
+            if (r.embeddings.isEmpty() || emp.face.isEmpty() || emp.face.any { it.size != Employee.DIM }) {
+                floatingNotice = "Data wajah belum lengkap atau rusak. Hubungi HR untuk memperbarui pendaftaran wajah."
+                return@launch
+            }
+            val best = r.embeddings.maxOfOrNull { e ->
+                if (e.size != Employee.DIM) -1f else emp.face.maxOfOrNull { FaceEngine.cosine(e, it) } ?: -1f
+            } ?: -1f
             val fail: String? = when {
                 r.spoofScore > office.spoofThreshold -> "Pengambilan gambar gagal, wajah kurang jelas."
                 r.startSimilarity < 0.5f -> "Pengambilan gambar gagal, wajah kurang jelas."
@@ -401,6 +429,7 @@ private fun AppRoot(activity: Activity) {
                     "ringan" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nPERINGATAN RINGAN: Anda absen setelah bel masuk. Mohon tiba dan absen sebelum bel berbunyi."
                     "berat" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nPERINGATAN BERAT: Anda terlambat $late menit."
                     "berat_menunggu_hr" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nAnda terlambat $late menit. Absen ini menunggu persetujuan HR. Ajukan Izin Terlambat."
+                    "disetujui_hr" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nIzin keterlambatan Anda telah disetujui HR."
                     else -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}. Tepat waktu. Terima kasih!"
                 }
             } else "Absen pulang tercatat pukul ${Repo.fmt(ts)}. Sampai jumpa!"
@@ -432,7 +461,10 @@ private fun AppRoot(activity: Activity) {
             } else {
                 notice = "Verifikasi gagal: ${e.message ?: "silakan coba kembali."}"
             }
-        } finally { busy = false }
+        } finally {
+            if (!r.photo.isRecycled) r.photo.recycle()
+            busy = false
+        }
     }
 
     // ---------- Tampilan ----------
@@ -475,7 +507,7 @@ private fun AppRoot(activity: Activity) {
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.Rejected -> RejectedScreen(s.rejection, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
-            is Screen.Home -> HomeScreen(s.emp, today, history, permissionHistory, overtimeHistory, overtimeToday,
+            is Screen.Home -> HomeScreen(s.emp, office, today, history, permissionHistory, overtimeHistory, overtimeToday,
                 onIn = { startAttendance(Mode.CHECK_IN, s.emp) }, onOut = { startAttendance(Mode.CHECK_OUT, s.emp) },
                 onStartOvertime = { reason, endTime -> scope.launch {
                     busy = true
@@ -485,26 +517,26 @@ private fun AppRoot(activity: Activity) {
                 } },
                 onRequest = { category, startDate, endDate, reason, requestedTime, photo -> scope.launch {
                     busy = true
-                    var uploadedAttachmentPath: String? = null
+                    var uploadedAttachmentFileId: String? = null
                     try {
                         if (category == "Datang Terlambat") {
                             val latePhoto = photo?.let {
                                 val path = "late_permissions/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = fileId; fileId
+                                val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentFileId = fileId; fileId
                             }
                             Repo.submitLatePermission(s.emp.uid, s.emp, startDate, reason, requestedTime ?: "", latePhoto)
                             notice = "Pengajuan datang terlambat berhasil dikirim dan menunggu pemeriksaan HRD."
                         } else {
                             val photoPath = photo?.let {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = fileId; fileId
+                                val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentFileId = fileId; fileId
                             }
                             Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath)
                             notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
                         }
                         loadHome(s.emp)
                     } catch (e: Exception) {
-                        uploadedAttachmentPath?.let { path -> runCatching { Repo.cleanupUnreferencedPhoto(path) } }
+                        uploadedAttachmentFileId?.let { fileId -> runCatching { Repo.cleanupUnreferencedPhoto(fileId) } }
                         notice = "Pengajuan gagal dikirim: ${e.message}"
                     } finally { busy = false }
                 } }, onLogout = { signOut() })
@@ -701,7 +733,7 @@ private fun Centered(title: String, body: String, content: @Composable ColumnSco
 
 @Composable
 private fun HomeScreen(
-    emp: Employee, today: DocumentSnapshot?, history: List<DayRecord>,
+    emp: Employee, officeConfig: OfficeConfig, today: DocumentSnapshot?, history: List<DayRecord>,
     permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: DocumentSnapshot?,
     onIn: () -> Unit, onOut: () -> Unit, onStartOvertime: (String, String) -> Unit,
     onRequest: (String, String, String, String, String?, ByteArray?) -> Unit, onLogout: () -> Unit
@@ -765,6 +797,12 @@ private fun HomeScreen(
     var gpsBusy by remember { mutableStateOf(false) }
     var gpsDragX by remember { mutableFloatStateOf(0f) }
     var gpsDragY by remember { mutableFloatStateOf(0f) }
+    var gpsFabSize by remember { mutableStateOf(IntSize.Zero) }
+    val screenConfig = LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenWidthPx = with(density) { screenConfig.screenWidthDp.dp.roundToPx() }
+    val screenHeightPx = with(density) { screenConfig.screenHeightDp.dp.roundToPx() }
+    val gpsDragEdgePx = with(density) { 16.dp.roundToPx() }
     val gpsScope = rememberCoroutineScope()
     LaunchedEffect(selectedTab) {
         if (selectedTab == 3) {
@@ -782,8 +820,7 @@ private fun HomeScreen(
             val pesan = try {
                 val loc = Geo.currentLocation(ctx)
                 if (loc == null) "Lokasi belum didapat. Pastikan GPS aktif." else {
-                    val kantor = Repo.office()
-                    val jarak = Geo.distanceM(loc.latitude, loc.longitude, kantor.lat, kantor.lng)
+                    val jarak = Geo.distanceM(loc.latitude, loc.longitude, officeConfig.lat, officeConfig.lng)
                     "GPS diperbarui: ${jarak.toInt()} m dari kantor, akurasi ±${loc.accuracy.toInt()} m"
                 }
             } catch (e: Exception) { "Gagal memperbarui GPS: ${e.message}" }
@@ -860,12 +897,24 @@ private fun HomeScreen(
                 FloatingActionButton(
                     onClick = { refreshGps() },
                     modifier = Modifier
-                        .offset { IntOffset(gpsDragX.roundToInt(), gpsDragY.roundToInt()) }
-                        .pointerInput(Unit) {
+                        .onSizeChanged { gpsFabSize = it }
+                        .offset {
+                            val minX = -(screenWidthPx - gpsFabSize.width - gpsDragEdgePx).coerceAtLeast(0).toFloat()
+                            val minY = -(screenHeightPx - gpsFabSize.height - gpsDragEdgePx).coerceAtLeast(0).toFloat()
+                            val max = gpsDragEdgePx.toFloat()
+                            IntOffset(gpsDragX.coerceIn(minX, max).roundToInt(), gpsDragY.coerceIn(minY, max).roundToInt())
+                        }
+                        .pointerInput(screenWidthPx, screenHeightPx, gpsFabSize, gpsDragEdgePx) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
-                                gpsDragX += dragAmount.x
-                                gpsDragY += dragAmount.y
+                                // FAB berjangkar di kanan-bawah Scaffold: offset negatif
+                                // memindahkannya ke kiri/atas. Batasi agar seluruh tombol
+                                // tetap berada di dalam viewport.
+                                val minX = -(screenWidthPx - gpsFabSize.width - gpsDragEdgePx).coerceAtLeast(0).toFloat()
+                                val minY = -(screenHeightPx - gpsFabSize.height - gpsDragEdgePx).coerceAtLeast(0).toFloat()
+                                val max = gpsDragEdgePx.toFloat()
+                                gpsDragX = (gpsDragX + dragAmount.x).coerceIn(minX, max)
+                                gpsDragY = (gpsDragY + dragAmount.y).coerceIn(minY, max)
                             }
                         },
                     containerColor = Teal,
@@ -1312,7 +1361,8 @@ private fun UnifiedRequestDialog(
 
     val isLate = category == "Datang Terlambat"
     val isEarlyOut = category == "Izin Pulang Lebih Cepat"
-    val validTime = try { LocalTime.parse(requestedTime).isAfter(LocalTime.of(0, 0)) } catch (_: Exception) { false }
+    // Semua waktu HH:mm yang valid diterima, termasuk 00:00.
+    val validTime = runCatching { LocalTime.parse(requestedTime) }.isSuccess
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Pengajuan Izin") },
         modifier = Modifier.fillMaxWidth(0.96f),

@@ -55,6 +55,18 @@ object Repo {
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
+    suspend fun bootstrap(uid: String): Triple<Employee?, OfficeConfig, RegistrationRejection?> {
+        val payload = Api.call("saya")
+        val profile = payload.optJSONObject("profil")?.let { Employee.from(Doc(uid, jsonMap(it))) }
+        val officePayload = payload.optJSONObject("kantor")
+            ?: throw ApiError("Konfigurasi kantor tidak diterima dari server.")
+        val rejectPayload = payload.optJSONObject("penolakan")
+        val rejection = rejectPayload?.let {
+            RegistrationRejection("rejected", parseTs(it.optString("rejectedAt")), parseTs(it.optString("expiresAt")))
+        }
+        return Triple(profile, OfficeConfig.fromJson(officePayload), rejection)
+    }
+
     suspend fun office(): OfficeConfig {
         val payload = Api.call("saya").optJSONObject("kantor")
             ?: throw ApiError("Konfigurasi kantor tidak diterima dari server.")
@@ -66,7 +78,6 @@ object Repo {
         return Employee.from(Doc(uid, jsonMap(p)))
     }
 
-    suspend fun registrationRejection(uid: String): RegistrationRejection? = null
 
     suspend fun respondToInterview(response: String) {
         require(response == "attending" || response == "cannot_attend")
@@ -81,12 +92,14 @@ object Repo {
     /** Foto master diunggah dahulu, lalu embedding disimpan oleh Function Appwrite. */
     suspend fun registerFace(uid: String, embedding: List<Float>, masterPhoto: String, spoofScore: Double) {
         require(embedding.size == Employee.DIM * 3) { "Templat wajah tidak lengkap." }
-        val path = "master/${uid}_${UUID.randomUUID()}.jpg"
-        val uploaded = Api.call("unggah", JSONObject().put("path", path).put("fileBase64", masterPhoto))
+        // Endpoint `wajah` memang menerima storage path, lalu server menghitung
+        // fileId deterministik dari path tersebut (lihat main.py: fid(path)).
+        val masterStoragePath = "master/${uid}_${UUID.randomUUID()}.jpg"
+        val uploaded = Api.call("unggah", JSONObject().put("path", masterStoragePath).put("fileBase64", masterPhoto))
         val fileId = uploaded.optString("fileId")
         try {
             Api.call("wajah", JSONObject()
-                .put("path", path)
+                .put("path", masterStoragePath)
                 .put("embedding", JSONArray(embedding.map { (it * 100000f).toInt() / 100000f }))
                 .put("spoofScore", spoofScore)
                 .put("consentVersion", Consent.VERSION))
@@ -97,8 +110,8 @@ object Repo {
     }
 
     suspend fun myMasterPhotoUrl(): String? = Api.call("fotoSaya").optString("url").takeIf { it.startsWith("data:image/") }
-    suspend fun cleanupUnreferencedPhoto(path: String) {
-        if (path.isNotBlank()) Api.call("bersihkan", JSONObject().put("fileId", path))
+    suspend fun cleanupUnreferencedPhoto(fileId: String) {
+        if (fileId.isNotBlank()) Api.call("bersihkan", JSONObject().put("fileId", fileId))
     }
 
     fun todayId(uid: String) = "${uid}_${LocalDate.now(Config.ZONE).toString().replace("-", "") }"

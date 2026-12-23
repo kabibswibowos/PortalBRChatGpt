@@ -1,7 +1,7 @@
 package com.portalbr
 
 
-/** Pengaturan kantor, diubah HRD dari aplikasi desktop (koleksi config/office). */
+/** Konfigurasi kantor yang dikirim oleh Appwrite Function kepada aplikasi karyawan. */
 data class OfficeConfig(
     val lat: Double = -7.050674,
     val lng: Double = 110.632633,

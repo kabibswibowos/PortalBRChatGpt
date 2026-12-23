@@ -142,6 +142,9 @@ def team_key(r):
 def overtime_id(uid, tanggal):
     return hashlib.sha1(f'{uid}|{tanggal}|lembur'.encode()).hexdigest()[:32]
 
+def rejection_doc_id(uid):
+    return 'r' + hashlib.sha1(str(uid).encode('utf-8')).hexdigest()[:31]
+
 def audit_create(db, uid, employee, action, meta):
     rid = 'a' + uuid.uuid4().hex[:31]
     db.create_row('belgindo', 'audit_log', rid, {
@@ -195,6 +198,36 @@ def action_izin(db, uid, employee, d, terlambat=False):
     rid = audit_create(db, uid, employee, action, meta)
     return {'ok': True, 'id': rid, 'status': 'pending'}
 
+
+def approved_late_for_date(db, uid, tanggal):
+    """True only when HR approved an explicit late-arrival request for this employee/date."""
+    reviews = dok_get(db, 'late_permission_reviews', {})
+    for a in audit_rows_for_user(db, uid, 150):
+        if a.get('action') != 'ajukan_terlambat':
+            continue
+        meta = lj(a.get('meta') or a.get('toValue'), {})
+        if meta.get('date') == tanggal and reviews.get(a.get('$id'), {}).get('status') == 'approved':
+            return True
+    return False
+
+
+def approved_early_leave_for_date(db, uid, tanggal):
+    """Early-out approval is an ordinary absence request with a recognized category."""
+    reviews = dok_get(db, 'absence_reviews', {})
+    labels = ('pulang lebih cepat', 'izin pulang cepat', 'early leave')
+    for a in audit_rows_for_user(db, uid, 150):
+        if a.get('action') != 'ajukan_izin':
+            continue
+        meta = lj(a.get('meta') or a.get('toValue'), {})
+        category = str(meta.get('category') or '').strip().lower()
+        if not any(x in category for x in labels):
+            continue
+        start = str(meta.get('startDate') or meta.get('date') or '')
+        end = str(meta.get('endDate') or start)
+        if start <= tanggal <= end and reviews.get(a.get('$id'), {}).get('status') == 'approved':
+            return True
+    return False
+
 def overtime_rows(db, uid=None, limit=100):
     queries = [Query.equal('uid', [uid])] if uid else []
     try:
@@ -240,7 +273,14 @@ def main(context):
             row = None
         if d.get('aksi') == 'saya':
             k = kantor(db)
-            return res.json({'profil': profil(row.get('data', row)) if row else None,
+            rejected = dok_get(db, rejection_doc_id(uid), {})
+            expires = str(rejected.get('expiresAt') or '')
+            active_rejection = rejected.get('status') == 'rejected'
+            if expires:
+                try: active_rejection = active_rejection and datetime.fromisoformat(expires.replace('Z', '+00:00')) > datetime.now(timezone.utc)
+                except ValueError: active_rejection = False
+            rejection = {'status': 'rejected', 'rejectedAt': rejected.get('rejectedAt'), 'expiresAt': expires} if active_rejection else None
+            return res.json({'profil': profil(row.get('data', row)) if row else None, 'penolakan': rejection,
                              'kantor': {'lat': k['lat'], 'lng': k['lng'], 'radiusM': k['radius'], 'maxAccuracyM': k['akurasi'], 'faceThreshold': k['wajah'], 'spoofThreshold': k['spoof'], 'hrContact': k['hrContact']}})
         if d.get('aksi') == 'office_config':
             k = kantor(db)
@@ -513,7 +553,7 @@ def main(context):
                 akhir = menit(jd['endTime'])
                 if akhir is None:
                     raise ValueError('Jadwal pulang karyawan belum valid. Hubungi HR.')
-                if mnt < akhir:
+                if mnt < akhir and not approved_early_leave_for_date(db, uid, tgl):
                     return res.json({'error': 'Absen pulang sebelum pukul %s memerlukan persetujuan Izin Pulang Lebih Cepat.' % jd['endTime']}, 403)
                 try:
                     lb = db.get_row('belgindo', 'lembur', overtime_id(uid, tgl)).to_dict()
@@ -532,6 +572,8 @@ def main(context):
                 if ms is None:
                     raise ValueError('Jadwal masuk karyawan belum valid. Hubungi HR.')
                 lvl = tingkat(mnt, ms)
+                if mnt > ms and approved_late_for_date(db, uid, tgl):
+                    lvl = 'disetujui_hr'
             foto = base64.b64decode(d.get('photoBase64', ''), validate=True)
             if not foto.startswith(b'\xff\xd8\xff') or len(foto) > 2 * 1024 * 1024:
                 raise ValueError('Foto absensi harus JPEG maksimal 2 MB.')
@@ -559,7 +601,11 @@ def main(context):
                 try:
                     oid = overtime_id(uid, tgl)
                     ot = rowdata(db.get_row('belgindo', 'lembur', oid).to_dict())
-                    if ot.get('status') in ('confirmed', 'hr_pending', 'submitted_hr'):
+                    if ot.get('status') == 'pending_coord':
+                        db.update_row('belgindo', 'lembur', oid, {
+                            'status': 'cancelled', 'cancelReason': 'Karyawan sudah absen pulang sebelum persetujuan koordinator.',
+                            'submittedAt': now.isoformat(timespec='seconds')})
+                    elif ot.get('status') in ('confirmed', 'hr_pending', 'submitted_hr'):
                         status_done = 'completed_pending_hr' if ot.get('isMandiri') else 'completed'
                         db.update_row('belgindo', 'lembur', oid, {'status': status_done, 'submittedAt': now.isoformat(timespec='seconds')})
                 except AppwriteException as e:
@@ -599,10 +645,16 @@ def main(context):
             baru = False
         try:
             db.create_row('belgindo', 'karyawan', uid, data)
+        except Exception as e:
+            if baru:
+                try: st.delete_file('berkas', data['ktpPhoto'])
+                except Exception: context.error('Gagal membersihkan file KTP yatim: ' + str(e)[:160])
+            if isinstance(e, AppwriteException) and e.code == 409:
+                return res.json({'error': 'Akun atau NIK sudah terdaftar'}, 409)
+            raise
+        try: db.delete_row('belgindo', 'dok', rejection_doc_id(uid))
         except AppwriteException as e:
-            if e.code != 409: raise
-            if baru: st.delete_file('berkas', data['ktpPhoto'])
-            return res.json({'error': 'Akun atau NIK sudah terdaftar'}, 409)
+            if e.code != 404: context.error('Gagal membersihkan catatan penolakan lama: ' + str(e)[:160])
         return res.json({'status': 'pending'})
     except ValueError as e:
         return res.json({'error': str(e)}, 400)
