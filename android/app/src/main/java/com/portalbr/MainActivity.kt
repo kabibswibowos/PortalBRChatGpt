@@ -237,6 +237,10 @@ private fun AppRoot(activity: Activity) {
                 // Kegagalan baca server bukan kegagalan autentikasi.
                 notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
             }
+        } catch (e: Exception) {
+            // Jangan biarkan kegagalan di luar bootstrap (mis. pemulihan sesi)
+            // menjatuhkan coroutine UI ketika status karyawan baru saja berubah.
+            notice = "Sesi belum dapat diperbarui: ${e.message ?: "periksa koneksi lalu coba lagi."}"
         } finally {
             refreshing = false
         }
@@ -762,7 +766,7 @@ private fun HomeScreen(
     val scheduleDate = LocalDate.now(Config.ZONE)
     val effectiveWorkEnd = WorkSchedule.endTime(scheduleDate, emp.workEnd, emp.shiftLabel, emp.workDays)
     val effectiveWorkStart = WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel, emp.workDays)
-    var overtimeEndTime by remember(emp.workEnd, emp.shiftLabel, scheduleDate) { mutableStateOf(WorkSchedule.overtimeDefaultEnd(scheduleDate, emp.workEnd, emp.shiftLabel)) }
+    var overtimeEndTime by remember(emp.workEnd, emp.shiftLabel, emp.workDays, scheduleDate) { mutableStateOf(WorkSchedule.overtimeDefaultEnd(scheduleDate, emp.workEnd, emp.shiftLabel, emp.workDays)) }
     var calendarMonth by remember { mutableStateOf(LocalDate.now(Config.ZONE).withDayOfMonth(1)) }
     var selectedCalendarDate by remember { mutableStateOf(LocalDate.now(Config.ZONE)) }
     val calendarYear = calendarMonth.year
@@ -994,11 +998,11 @@ private fun HomeScreen(
                         TextButton(onClick = { showCalendar = true }) { Text("▦  KALENDER", color = Teal, fontWeight = FontWeight.Bold) }
                     }
                     Text(scheduleDate.format(DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy", Locale("id", "ID"))).replaceFirstChar { it.titlecase(Locale("id", "ID")) },
-                        color = Navy, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(emp.name, color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(emp.position, color = Muted, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        color = androidx.compose.ui.graphics.Color(0xFF17365D), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(14.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Selamat Datang", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("${emp.name} - ${emp.position}", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     Text("Absen Hari Ini", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -1271,10 +1275,8 @@ private fun EmployeeMonthlyCalendar(
     val selectedWorkday = WorkSchedule.isWorkDay(selectedDate, emp.workDays)
     val selectedLabel = when {
         selectedHoliday != null -> (if (selectedHoliday["type"] == "national") "Libur nasional" else "Cuti bersama") + " · " + (selectedHoliday["name"] ?: "")
-        selectedDate.dayOfWeek == java.time.DayOfWeek.SUNDAY -> "Minggu · hari libur, tidak ada pengingat absensi"
-        emp.workDays.isEmpty() -> "Hari kerja · ${WorkSchedule.startTime(selectedDate, emp.workStart, emp.shiftLabel, emp.workDays)}–${WorkSchedule.endTime(selectedDate, emp.workEnd, emp.shiftLabel, emp.workDays)} WIB"
-        selectedWorkday -> "Hari kerja · ${WorkSchedule.startTime(selectedDate, emp.workStart, emp.shiftLabel, emp.workDays)}–${WorkSchedule.endTime(selectedDate, emp.workEnd, emp.shiftLabel, emp.workDays)} WIB"
-        else -> "Hari non-kerja sesuai jadwal karyawan"
+        !selectedWorkday -> if (selectedDate.dayOfWeek == java.time.DayOfWeek.SUNDAY) "Minggu · hari libur, tidak ada pengingat absensi" else "Hari non-kerja sesuai jadwal karyawan"
+        else -> "Hari kerja · ${WorkSchedule.startTime(selectedDate, emp.workStart, emp.shiftLabel, emp.workDays)}–${WorkSchedule.endTime(selectedDate, emp.workEnd, emp.shiftLabel, emp.workDays)} WIB"
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
