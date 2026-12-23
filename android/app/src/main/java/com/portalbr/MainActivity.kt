@@ -964,14 +964,20 @@ private fun HomeScreen(
         Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { drawerScope.launch { drawerState.open() } }, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)) { Text("☰  MENU", color = Navy, fontWeight = FontWeight.Bold) }
-                Text("Portal BR", color = Navy, fontWeight = FontWeight.Bold)
-            }
             when (selectedTab) {
                 0 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        BrandHeader("RUANG KARYAWAN")
+                        Surface(
+                            onClick = { drawerScope.launch { drawerState.open() } },
+                            color = Navy,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("◷", color = androidx.compose.ui.graphics.Color.White,
+                                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         TextButton(onClick = { showCalendar = true }) { Text("▦  KALENDER", color = Teal, fontWeight = FontWeight.Bold) }
                     }
                     val todayHoliday = holidayRows.firstOrNull { it["date"]?.toString() == scheduleDate.toString() }
@@ -979,7 +985,7 @@ private fun HomeScreen(
                     val dateColor = if (todayIsRed) androidx.compose.ui.graphics.Color(0xFFB42318) else Navy
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("Selamat Datang,", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("${emp.name} - ${emp.position}", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("${emp.name} · ${emp.position}", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(scheduleDate.format(DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy", Locale("id", "ID"))).replaceFirstChar { it.titlecase(Locale("id", "ID")) }, color = dateColor, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -994,6 +1000,7 @@ private fun HomeScreen(
                             }
                         }
                     }
+                    OutlinedButton(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("PENGAJUAN IZIN", fontWeight = FontWeight.Bold) }
                     if (outTs == null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = { if (inTs == null) onIn() else onOut() }, enabled = !(inTs != null && clockOutLocked), modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Teal)) {
@@ -1002,7 +1009,6 @@ private fun HomeScreen(
                             if (afterWorkEnd) Button(onClick = { showOvertime = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFB45309))) { Text("AJUKAN LEMBUR") }
                         }
                     }
-                    OutlinedButton(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("PENGAJUAN IZIN", fontWeight = FontWeight.Bold) }
                     if (emp.isCoordinator) {
                         Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
@@ -1038,10 +1044,9 @@ private fun HomeScreen(
                     }
                     run {
                         val otStatus = liveOvertime?.getString("status") ?: "none"
-                        val showOvertimePrompt = afterWorkEnd && outTs == null && otStatus !in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed")
-                        // Kartu lembur tidak ditampilkan sebelum jam pulang. Setelah jam pulang,
-                        // karyawan memilih Absen Pulang atau mulai Lembur.
-                        if (showOvertimePrompt || otStatus in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed")) {
+                        // Panel oranye instruksi pemilihan tindakan dihapus.
+                        // Status lembur yang benar-benar sudah diajukan tetap ditampilkan.
+                        if (otStatus in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed", "rejected")) {
                             Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color(0xFFFFF7E8)), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFFE9C46A))) {
                                 Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                     Text("LEMBUR", color = androidx.compose.ui.graphics.Color(0xFF8A5A00), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -1066,7 +1071,7 @@ private fun HomeScreen(
                                         }
                                         otStatus == "rejected" -> Text("Pengajuan lembur ditolak Mandor. Silakan hubungi Mandor/HR.", color = androidx.compose.ui.graphics.Color(0xFFB42318), fontWeight = FontWeight.SemiBold)
                                         otStatus == "completed" -> Text("Lembur selesai · tercatat untuk HRD", color = Navy, fontWeight = FontWeight.SemiBold)
-                                        else -> Text("Pilih ABSEN PULANG atau AJUKAN LEMBUR pada tombol di bagian atas.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                        else -> Unit
                                     }
                                 }
                             }
@@ -1176,7 +1181,6 @@ private fun HomeScreen(
                     }
                 }
             }
-            Text("Portal BR · Data kehadiran tersinkron", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
     }
