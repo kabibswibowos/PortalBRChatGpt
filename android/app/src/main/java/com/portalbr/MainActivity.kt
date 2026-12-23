@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -39,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +97,6 @@ private sealed interface Screen {
     data class Pending(val emp: Employee) : Screen
     data class Invited(val emp: Employee) : Screen
     data class FaceReady(val emp: Employee) : Screen
-    data class Inactive(val emp: Employee) : Screen
     data class Rejected(val rejection: RegistrationRejection) : Screen
     data class Home(val emp: Employee) : Screen
 }
@@ -229,7 +228,6 @@ private fun AppRoot(activity: Activity) {
                     e.status == "pending" -> screen = Screen.Pending(e)
                     e.status == "invited" -> screen = Screen.Invited(e)
                     e.status == "face_ready" -> screen = Screen.FaceReady(e)
-                    e.status == "inactive" -> screen = Screen.Inactive(e)
                     !e.active -> screen = Screen.Pending(e)
                     else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
                 }
@@ -237,10 +235,6 @@ private fun AppRoot(activity: Activity) {
                 // Kegagalan baca server bukan kegagalan autentikasi.
                 notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
             }
-        } catch (e: Exception) {
-            // Jangan biarkan kegagalan di luar bootstrap (mis. pemulihan sesi)
-            // menjatuhkan coroutine UI ketika status karyawan baru saja berubah.
-            notice = "Sesi belum dapat diperbarui: ${e.message ?: "periksa koneksi lalu coba lagi."}"
         } finally {
             refreshing = false
         }
@@ -431,7 +425,7 @@ private fun AppRoot(activity: Activity) {
             Reminders.markDone(ctx, type)
             loadHome((screen as? Screen.Home)?.emp ?: emp)
             notice = if (mode == Mode.CHECK_IN) {
-                val late = Repo.lateMinutes(ts, WorkSchedule.startTime(LocalDate.now(Config.ZONE), emp.workStart, emp.shiftLabel, emp.workDays))
+                val late = Repo.lateMinutes(ts, WorkSchedule.startTime(LocalDate.now(Config.ZONE), emp.workStart, emp.shiftLabel))
                 when (Repo.lastLateLevel) {
                     "ringan" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nPERINGATAN RINGAN: Anda absen setelah bel masuk. Mohon tiba dan absen sebelum bel berbunyi."
                     "berat" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nPERINGATAN BERAT: Anda terlambat $late menit."
@@ -512,10 +506,6 @@ private fun AppRoot(activity: Activity) {
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.FaceReady -> FaceReadyScreen(office.hrContact, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
-            is Screen.Inactive -> CandidateStatusPage("AKUN DINONAKTIFKAN", "Akun karyawan tidak aktif",
-                "Akses absensi dan pengajuan sementara dinonaktifkan. Silakan hubungi HR untuk informasi lebih lanjut.",
-                office.hrContact, busy, onRefresh = { scope.launch { busy = true; refresh(); busy = false } },
-                onLogout = { signOut() }, refreshLabel = "Periksa status akun") { }
             is Screen.Rejected -> RejectedScreen(s.rejection, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.Home -> HomeScreen(s.emp, office, today, history, permissionHistory, overtimeHistory, overtimeToday,
@@ -694,9 +684,7 @@ private fun RejectedScreen(rejection: RegistrationRejection, busy: Boolean, onRe
 @Composable
 private fun CandidateStatusPage(
     label: String, title: String, message: String, contact: String, busy: Boolean,
-    onRefresh: () -> Unit, onLogout: () -> Unit,
-    refreshLabel: String = "Periksa status pendaftaran",
-    extra: @Composable ColumnScope.() -> Unit
+    onRefresh: () -> Unit, onLogout: () -> Unit, extra: @Composable ColumnScope.() -> Unit
 ) {
     PageShell {
         BrandHeader()
@@ -707,7 +695,7 @@ private fun CandidateStatusPage(
                 Text(message, color = Muted)
                 extra()
                 if (contact.isNotBlank()) Text("Kontak HR: $contact", color = Ink, fontWeight = FontWeight.Medium)
-                Button(onClick = onRefresh, enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { Text(if (busy) "Memeriksa..." else refreshLabel) }
+                Button(onClick = onRefresh, enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { Text(if (busy) "Memeriksa..." else "Periksa status pendaftaran") }
                 OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { Text("Keluar", color = Navy) }
             }
         }
@@ -764,9 +752,9 @@ private fun HomeScreen(
     var showCalendar by remember { mutableStateOf(false) }
     var overtimeReason by remember { mutableStateOf("") }
     val scheduleDate = LocalDate.now(Config.ZONE)
-    val effectiveWorkEnd = WorkSchedule.endTime(scheduleDate, emp.workEnd, emp.shiftLabel, emp.workDays)
-    val effectiveWorkStart = WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel, emp.workDays)
-    var overtimeEndTime by remember(emp.workEnd, emp.shiftLabel, emp.workDays, scheduleDate) { mutableStateOf(WorkSchedule.overtimeDefaultEnd(scheduleDate, emp.workEnd, emp.shiftLabel, emp.workDays)) }
+    val effectiveWorkEnd = WorkSchedule.endTime(scheduleDate, emp.workEnd, emp.shiftLabel)
+    val effectiveWorkStart = WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel)
+    var overtimeEndTime by remember(emp.workEnd, emp.shiftLabel, scheduleDate) { mutableStateOf(WorkSchedule.overtimeDefaultEnd(scheduleDate, emp.workEnd, emp.shiftLabel)) }
     var calendarMonth by remember { mutableStateOf(LocalDate.now(Config.ZONE).withDayOfMonth(1)) }
     var selectedCalendarDate by remember { mutableStateOf(LocalDate.now(Config.ZONE)) }
     val calendarYear = calendarMonth.year
@@ -987,24 +975,29 @@ private fun HomeScreen(
                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                                 modifier = Modifier.size(42.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Image(painter = painterResource(id = R.mipmap.ic_launcher_round),
-                                        contentDescription = "Buka menu Portal BR", contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize())
-                                }
+                                Image(
+                                    painter = painterResource(id = R.mipmap.ic_launcher),
+                                    contentDescription = "Logo Portal BR",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                             Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                         }
                         TextButton(onClick = { showCalendar = true }) { Text("▦  KALENDER", color = Teal, fontWeight = FontWeight.Bold) }
                     }
-                    Text(scheduleDate.format(DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy", Locale("id", "ID"))).replaceFirstChar { it.titlecase(Locale("id", "ID")) },
-                        color = androidx.compose.ui.graphics.Color(0xFF17365D), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(14.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Selamat Datang", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("${emp.name} - ${emp.position}", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        scheduleDate.format(DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy", Locale("id", "ID"))).replaceFirstChar { it.titlecase(Locale("id", "ID")) },
+                        color = Navy,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Selamat Datang,", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("${emp.name} · ${emp.position}", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
-                    Text("Absen Hari Ini", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Absen Hari Ini", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1012,7 +1005,7 @@ private fun HomeScreen(
                                 AttendanceTime("PULANG", outTs?.let { Repo.fmt(it) } ?: "—", Modifier.weight(1f))
                             }
                             if (inTs != null) {
-                                val l = Repo.lateMinutes(inTs, WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel, emp.workDays))
+                                val l = Repo.lateMinutes(inTs, WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel))
                                 if (l > 0) Text("Terlambat $l menit", color = androidx.compose.ui.graphics.Color(0xFFB42318), fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -1140,7 +1133,7 @@ private fun HomeScreen(
                         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("PENGINGAT ABSENSI", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             Text("Atur pengingat pribadi untuk membantu Anda tidak lupa melakukan absensi.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rIn, { rIn = it; Reminders.setRemindIn(ctx, it) }); Text("Ingatkan pukul ${WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel, emp.workDays)} jika belum absen masuk", color = Ink, style = MaterialTheme.typography.bodySmall) }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rIn, { rIn = it; Reminders.setRemindIn(ctx, it) }); Text("Ingatkan pukul ${WorkSchedule.startTime(scheduleDate, emp.workStart, emp.shiftLabel)} jika belum absen masuk", color = Ink, style = MaterialTheme.typography.bodySmall) }
                             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(rOut, { rOut = it; Reminders.setRemindOut(ctx, it) }); Text("Ingatkan jam pulang: mengikuti jadwal ${emp.shiftLabel.uppercase()}; Minggu tanpa notifikasi", color = Ink, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
@@ -1272,11 +1265,13 @@ private fun EmployeeMonthlyCalendar(
         if (day in 1..month.lengthOfMonth()) month.withDayOfMonth(day) else null
     }
     val selectedHoliday = holidays[selectedDate.toString()]
-    val selectedWorkday = WorkSchedule.isWorkDay(selectedDate, emp.workDays)
+    val selectedWorkday = selectedDate.dayOfWeek != java.time.DayOfWeek.SUNDAY && (emp.workDays.isEmpty() || selectedDate.dayOfWeek.value in emp.workDays)
     val selectedLabel = when {
         selectedHoliday != null -> (if (selectedHoliday["type"] == "national") "Libur nasional" else "Cuti bersama") + " · " + (selectedHoliday["name"] ?: "")
-        !selectedWorkday -> if (selectedDate.dayOfWeek == java.time.DayOfWeek.SUNDAY) "Minggu · hari libur, tidak ada pengingat absensi" else "Hari non-kerja sesuai jadwal karyawan"
-        else -> "Hari kerja · ${WorkSchedule.startTime(selectedDate, emp.workStart, emp.shiftLabel, emp.workDays)}–${WorkSchedule.endTime(selectedDate, emp.workEnd, emp.shiftLabel, emp.workDays)} WIB"
+        selectedDate.dayOfWeek == java.time.DayOfWeek.SUNDAY -> "Minggu · hari libur, tidak ada pengingat absensi"
+        emp.workDays.isEmpty() -> "Hari kerja · ${WorkSchedule.startTime(selectedDate, emp.workStart, emp.shiftLabel)}–${WorkSchedule.endTime(selectedDate, emp.workEnd, emp.shiftLabel)} WIB"
+        selectedWorkday -> "Hari kerja · ${WorkSchedule.startTime(selectedDate, emp.workStart, emp.shiftLabel)}–${WorkSchedule.endTime(selectedDate, emp.workEnd, emp.shiftLabel)} WIB"
+        else -> "Hari non-kerja sesuai jadwal karyawan"
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
@@ -1306,7 +1301,7 @@ private fun EmployeeMonthlyCalendar(
                         val holiday = date?.let { holidays[it.toString()] }
                         val isSelected = date == selectedDate
                         val isToday = date == today
-                        val isOff = date != null && !WorkSchedule.isWorkDay(date, emp.workDays)
+                        val isOff = date != null && (date.dayOfWeek == java.time.DayOfWeek.SUNDAY || (emp.workDays.isNotEmpty() && date.dayOfWeek.value !in emp.workDays))
                         val bg = when {
                             isSelected -> Teal.copy(alpha = 0.15f)
                             isToday -> androidx.compose.ui.graphics.Color(0xFFEAF2FF)
