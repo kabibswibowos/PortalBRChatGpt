@@ -49,6 +49,8 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig dipakai untuk menampilkan versi aplikasi di Pengaturan.
+        buildConfig = true
     }
 
     androidResources {
