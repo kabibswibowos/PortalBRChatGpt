@@ -199,14 +199,21 @@ def action_izin(db, uid, employee, d, terlambat=False):
     return {'ok': True, 'id': rid, 'status': 'pending'}
 
 
-def approved_late_for_date(db, uid, tanggal):
-    """True only when HR approved an explicit late-arrival request for this employee/date."""
+def approved_late_for_date(db, uid, tanggal, actual_minute=None):
+    """Honor an approved late request only through its requested arrival time."""
     reviews = dok_get(db, 'late_permission_reviews', {})
     for a in audit_rows_for_user(db, uid, 150):
         if a.get('action') != 'ajukan_terlambat':
             continue
         meta = lj(a.get('meta') or a.get('toValue'), {})
-        if meta.get('date') == tanggal and reviews.get(a.get('$id'), {}).get('status') == 'approved':
+        if meta.get('date') != tanggal or reviews.get(a.get('$id'), {}).get('status') != 'approved':
+            continue
+        requested = menit(meta.get('requestedTime'))
+        if requested is None:
+            continue
+        # If actual check-in is later than the approved requested time, the approval
+        # does not cover the extra delay; retain the ordinary late classification.
+        if actual_minute is None or actual_minute <= requested:
             return True
     return False
 
@@ -572,7 +579,7 @@ def main(context):
                 if ms is None:
                     raise ValueError('Jadwal masuk karyawan belum valid. Hubungi HR.')
                 lvl = tingkat(mnt, ms)
-                if mnt > ms and approved_late_for_date(db, uid, tgl):
+                if mnt > ms and approved_late_for_date(db, uid, tgl, mnt):
                     lvl = 'disetujui_hr'
             foto = base64.b64decode(d.get('photoBase64', ''), validate=True)
             if not foto.startswith(b'\xff\xd8\xff') or len(foto) > 2 * 1024 * 1024:
