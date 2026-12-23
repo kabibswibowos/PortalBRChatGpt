@@ -976,7 +976,7 @@ private fun HomeScreen(
                                 modifier = Modifier.size(42.dp)
                             ) {
                                 Image(
-                                    painter = painterResource(id = R.mipmap.ic_launcher),
+                                    painter = painterResource(id = R.drawable.portal_br_logo),
                                     contentDescription = "Logo Portal BR",
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
