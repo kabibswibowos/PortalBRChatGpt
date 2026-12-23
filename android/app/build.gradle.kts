@@ -12,8 +12,8 @@ android {
         applicationId = "com.portalbr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "1.4.13"
+        versionCode = 23
+        versionName = "1.4.14"
     }
 
     val ksFile = System.getenv("KEYSTORE_FILE")
@@ -49,7 +49,6 @@ android {
 
     buildFeatures {
         compose = true
-        // BuildConfig dipakai untuk menampilkan versi aplikasi di Pengaturan.
         buildConfig = true
     }
 
