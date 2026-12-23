@@ -1,12 +1,7 @@
 name: Build APK Karyawan
 
 on:
-  push:
-    branches:
-      - main # ganti ke master jika nama branch utamamu master
-    paths:
-      - '**' # jalan jika ada perubahan file apa pun
-  workflow_dispatch: # tetap bisa dijalankan manual
+  workflow_dispatch:
 
 jobs:
   build:
