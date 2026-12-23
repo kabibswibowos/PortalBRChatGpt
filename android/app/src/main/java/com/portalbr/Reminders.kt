@@ -52,8 +52,8 @@ object Reminders {
         for (offset in 0..7) {
             val date = now.toLocalDate().plusDays(offset.toLong())
             if (!WorkSchedule.isWorkDay(date, workDays)) continue
-            val time = if (type == "in") WorkSchedule.startTime(date, baseStart, shiftLabel)
-                else WorkSchedule.endTime(date, baseEnd, shiftLabel)
+            val time = if (type == "in") WorkSchedule.startTime(date, baseStart, shiftLabel, workDays)
+                else WorkSchedule.endTime(date, baseEnd, shiftLabel, workDays)
             val candidate = date.atTime(LocalTime.parse(time)).atZone(Config.ZONE)
             if (candidate.isAfter(now)) return candidate
         }
