@@ -1,7 +1,8 @@
 package com.portalbr
 
-import android.content.Context
 import android.util.Base64
+import android.content.Context
+import java.util.UUID
 import io.appwrite.enums.OAuthProvider
 import io.appwrite.exceptions.AppwriteException
 import org.json.JSONArray
@@ -10,9 +11,6 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
-import java.util.UUID
-
-private typealias RowMap = Map<String, Any?>
 
 object Repo {
     class AppUser(val uid: String, val email: String?, val displayName: String?)
@@ -64,13 +62,8 @@ object Repo {
         else -> null
     }
 
-    private fun jsonMap(o: JSONObject): RowMap {
-        val raw = jsonToAny(o)
-        @Suppress("UNCHECKED_CAST")
-        return raw as? RowMap ?: emptyMap()
-    }
-
-    suspend fun holidays(year: Int): List<RowMap> {
+    private fun jsonMap(o: JSONObject): Map<String, Any?> = jsonToAny(o) as? Map<String, Any?> ?: emptyMap()
+    suspend fun holidays(year: Int): List<Map<String, Any?>> {
         val arr = Api.call("libur", JSONObject()).optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
@@ -82,7 +75,7 @@ object Repo {
         }
     }
 
-    suspend fun notifications(): List<RowMap> {
+    suspend fun notifications(): List<Map<String, Any?>> {
         val arr = Api.call("pemberitahuan").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
@@ -95,12 +88,12 @@ object Repo {
         Api.call("ajukan_koreksi_absen", JSONObject().put("date", date).put("type", type)
             .put("requestedTime", requestedTime).put("reason", reason))
 
-    suspend fun attendanceCorrections(): List<RowMap> {
+    suspend fun attendanceCorrections(): List<Map<String, Any?>> {
         val arr = Api.call("riwayat_koreksi_absen").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
-    suspend fun warningLetters(): List<RowMap> {
+    suspend fun warningLetters(): List<Map<String, Any?>> {
         val arr = Api.call("surat_peringatan_saya").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
@@ -128,27 +121,22 @@ object Repo {
         return Employee.from(Doc(uid, jsonMap(p)))
     }
 
+
     suspend fun respondToInterview(response: String) {
         require(response == "attending" || response == "cannot_attend")
         Api.call("konfirmasi", JSONObject().put("jawaban", response))
     }
 
-    suspend fun createEmployee(uid: String, data: RowMap) {
+    suspend fun createEmployee(uid: String, data: Map<String, Any?>) {
         val payload = JSONObject(data)
         Api.call("daftar", payload)
-    }
-
-    suspend fun cancelRegistration(reason: String? = null) {
-        val body = JSONObject().put(
-            "reason",
-            (reason?.trim().orEmpty()).ifBlank { "Dibatalkan oleh pelamar selama masa tunggu HR." }
-        )
-        Api.call("batalkan_pendaftaran", body)
     }
 
     /** Foto master diunggah dahulu, lalu embedding disimpan oleh Function Appwrite. */
     suspend fun registerFace(uid: String, embedding: List<Float>, masterPhoto: String, spoofScore: Double) {
         require(embedding.size == Employee.DIM * 3) { "Templat wajah tidak lengkap." }
+        // Endpoint `wajah` memang menerima storage path, lalu server menghitung
+        // fileId deterministik dari path tersebut (lihat main.py: fid(path)).
         val masterStoragePath = "master/${uid}_${UUID.randomUUID()}.jpg"
         val uploaded = Api.call("unggah", JSONObject().put("path", masterStoragePath).put("fileBase64", masterPhoto))
         val fileId = uploaded.optString("fileId")
@@ -169,7 +157,7 @@ object Repo {
         if (fileId.isNotBlank()) Api.call("bersihkan", JSONObject().put("fileId", fileId))
     }
 
-    fun todayId(uid: String) = "${uid}_${LocalDate.now(Config.ZONE).toString().replace("-", "")}"
+    fun todayId(uid: String) = "${uid}_${LocalDate.now(Config.ZONE).toString().replace("-", "") }"
     @Volatile var lastLateLevel: String = "normal"
         private set
 
@@ -232,10 +220,11 @@ object Repo {
         return if (o.optBoolean("isMandiri")) "hr_pending" else "coord_pending"
     }
 
-    suspend fun mandorOvertimes(): List<RowMap> {
+
+    suspend fun mandorOvertimes(): List<Map<String, Any?>> {
         val arr = Api.call("list_lembur_koordinator").optJSONArray("rows") ?: return emptyList()
-        return (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
             jsonMap(o).toMutableMap().apply {
                 put("_id", o.optString("$" + "id"))
                 put("endTime", o.optString("end"))
@@ -257,10 +246,7 @@ object Repo {
             val o = arr.getJSONObject(i)
             val start = o.optString("start").ifBlank { null }
             val end = o.optString("end").ifBlank { null }
-            val duration = runCatching {
-                java.time.Duration.between(LocalTime.parse(start ?: "00:00"), LocalTime.parse(end ?: "00:00"))
-                    .toMinutes().toInt().let { if (it < 0) it + 1440 else it }
-            }.getOrDefault(0)
+            val duration = runCatching { java.time.Duration.between(LocalTime.parse(start ?: "00:00"), LocalTime.parse(end ?: "00:00")).toMinutes().toInt().let { if (it < 0) it + 1440 else it } }.getOrDefault(0)
             OvertimeRecord(o.optString("$" + "id"), o.optString("tanggal"), start, end, o.optString("note"), o.optString("status"), duration)
         }
     }
@@ -273,10 +259,7 @@ object Repo {
 
     suspend fun permissionHistory(uid: String): List<PermissionRecord> {
         val arr = Api.call("riwayat_izin").optJSONArray("rows") ?: return emptyList()
-        return (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            PermissionRecord(o.optString("startDate"), o.optString("endDate"), o.optString("category"), o.optString("reason"), o.optString("status", "pending"), o.optString("requestedTime").ifBlank { null })
-        }
+        return (0 until arr.length()).map { i -> val o = arr.getJSONObject(i); PermissionRecord(o.optString("startDate"), o.optString("endDate"), o.optString("category"), o.optString("reason"), o.optString("status", "pending"), o.optString("requestedTime").ifBlank { null }) }
     }
 
     suspend fun history(uid: String, emp: Employee): List<DayRecord> {
