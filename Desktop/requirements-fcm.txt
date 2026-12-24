@@ -1,2 +1,0 @@
-# Install in HR Desktop environment to enable FCM HTTP v1 delivery.
-google-auth>=2.30,<3
