@@ -3,7 +3,6 @@ package com.portalbr
 import android.util.Base64
 import android.content.Context
 import java.util.UUID
-import kotlinx.coroutines.delay
 import io.appwrite.enums.OAuthProvider
 import io.appwrite.exceptions.AppwriteException
 import org.json.JSONArray
@@ -22,27 +21,13 @@ object Repo {
         val u = Api.account.get()
         AppUser(u.id, u.email, u.name).also { user = it }
     } catch (e: AppwriteException) {
-        // 401 berarti memang belum ada sesi. Kesalahan lain (jaringan/server)
-        // harus diteruskan agar aplikasi tidak salah menganggap pengguna logout.
-        if (e.code == 401) {
-            user = null
-            null
-        } else {
-            throw e
-        }
+        if (e.code == 401) user = null
+        user
     }
 
-    suspend fun googleSignIn(activity: androidx.activity.ComponentActivity): AppUser {
-        // SDK menunggu callback OAuth, tetapi pada beberapa perangkat cookie sesi
-        // baru langsung terbaca sesaat setelah CallbackActivity selesai. Jangan
-        // menganggap login gagal hanya karena pembacaan pertama masih 401.
+    suspend fun googleSignIn(activity: androidx.activity.ComponentActivity) {
         Api.account.createOAuth2Session(activity, OAuthProvider.GOOGLE)
-        repeat(6) { attempt ->
-            val signedIn = loadUser()
-            if (signedIn != null) return signedIn
-            if (attempt < 5) delay(350)
-        }
-        throw ApiError("Google berhasil kembali ke aplikasi, tetapi sesi Appwrite belum terbentuk. Periksa konfigurasi OAuth Google dan platform Android di Appwrite.")
+        loadUser()
     }
 
     suspend fun signOut() { try { Api.account.deleteSession("current") } finally { user = null } }

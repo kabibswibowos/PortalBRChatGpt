@@ -13,7 +13,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 41
-        versionName = "1.4.29"
+        versionName = "1.4.31"
         fun buildConfigString(name: String): String {
             val value = System.getenv(name).orEmpty()
             return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

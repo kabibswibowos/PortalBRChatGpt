@@ -56,9 +56,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -169,8 +173,11 @@ private fun AppRoot(activity: Activity) {
     var office by remember { mutableStateOf(OfficeConfig()) }
     var capture by remember { mutableStateOf<Mode?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var authInProgress by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    // FIX LOGIN v1.4.31: serializer agar refresh yang bersamaan (ON_RESUME saat
+    // kembali dari browser, dan refresh pasca-login) berjalan berurutan, bukan
+    // saling menimpa. Instans diingat dengan remember agar stabil antar-rekomposisi.
+    val refreshMutex = remember { Mutex() }
     var notice by remember { mutableStateOf<String?>(null) }
     var floatingNotice by remember { mutableStateOf<String?>(null) }
     val floatingSnackbar = remember { SnackbarHostState() }
@@ -232,45 +239,55 @@ private fun AppRoot(activity: Activity) {
     }
 
     suspend fun refresh() {
-        // Callback OAuth membuka kembali Activity. Jangan menjalankan pemeriksaan
-        // sesi paralel sebelum alur Google Sign-In selesai memulihkan cookie sesi.
-        if (refreshing || authInProgress) return
-        refreshing = true
-        try {
-            val u = Repo.loadUser()
-            if (u == null) { screen = Screen.Login; return }
+        // FIX LOGIN v1.4.31: refresh TIDAK PERNAH di-skip lagi. Sebelumnya
+        // `if (refreshing) return` bisa membatalkan refresh pasca-login karena
+        // refresh ON_RESUME (yang berjalan saat aplikasi kembali dari browser
+        // Google) masih aktif dan berakhir dengan 401 (cookie sesi Appwrite baru
+        // tersimpan beberapa ratus ms kemudian oleh SDK). Akibatnya aplikasi
+        // tertahan di halaman login walau sesi sudah sah, dan setiap kali pengguna
+        // menekan "Masuk dengan Google" ia kembali ke halaman "You're signing back
+        // in to appwrite.io" tanpa pernah masuk dashboard. Dengan mutex, setiap
+        // refresh dijalankan berurutan; yang terakhir selalu membaca keadaan sesi
+        // paling baru dan menentukan layar tujuan.
+        refreshMutex.withLock {
+            refreshing = true
             try {
-                // Satu request bootstrap mengambil profil, konfigurasi kantor,
-                // status penolakan, dan status password agar ON_RESUME tidak
-                // menggandakan request.
-                val bs = Repo.bootstrap(u.uid)
-                office = bs.office
-                Reminders.setUid(ctx, u.uid)
-                val e = bs.emp
-                when {
-                    bs.rejection != null -> screen = Screen.Rejected(bs.rejection)
-                    e == null -> { draft = draft.copy(name = draft.name.ifBlank { u.displayName ?: "" }); screen = Screen.Register }
-                    e.status == "pending" -> screen = Screen.Pending(e)
-                    e.status == "invited" -> screen = Screen.Invited(e)
-                    e.status == "face_ready" -> screen = Screen.FaceReady(e)
-                    !e.active -> screen = Screen.Pending(e)
-                    // Alur baru: password tersimpan di server. Belum dibuat ->
-                    // langsung terbuka. Sudah dibuat -> gerbang password/sidik jari.
-                    bs.passwordSet && !gatePassed -> screen = Screen.Locked(e, bs.biometricEnabled)
-                    else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); PushMessaging.sync(ctx); loadHome(e); screen = Screen.Home(e) }
+                val u = Repo.loadUser()
+                if (u == null) {
+                    screen = Screen.Login
+                } else {
+                    try {
+                        // Satu request bootstrap mengambil profil, konfigurasi kantor,
+                        // status penolakan, dan status password agar ON_RESUME tidak
+                        // menggandakan request.
+                        val bs = Repo.bootstrap(u.uid)
+                        office = bs.office
+                        Reminders.setUid(ctx, u.uid)
+                        val e = bs.emp
+                        when {
+                            bs.rejection != null -> screen = Screen.Rejected(bs.rejection)
+                            e == null -> { draft = draft.copy(name = draft.name.ifBlank { u.displayName ?: "" }); screen = Screen.Register }
+                            e.status == "pending" -> screen = Screen.Pending(e)
+                            e.status == "invited" -> screen = Screen.Invited(e)
+                            e.status == "face_ready" -> screen = Screen.FaceReady(e)
+                            !e.active -> screen = Screen.Pending(e)
+                            // Alur baru: password tersimpan di server. Belum dibuat ->
+                            // langsung terbuka. Sudah dibuat -> gerbang password/sidik jari.
+                            bs.passwordSet && !gatePassed -> screen = Screen.Locked(e, bs.biometricEnabled)
+                            else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); PushMessaging.sync(ctx); loadHome(e); screen = Screen.Home(e) }
+                        }
+                    } catch (e: Exception) {
+                        // Kegagalan baca server bukan kegagalan autentikasi.
+                        notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
+                    }
                 }
-            } catch (e: Exception) {
-                // Kegagalan baca server bukan kegagalan autentikasi.
-                notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
+            } finally {
+                refreshing = false
             }
-        } finally {
-            refreshing = false
         }
     }
     LaunchedEffect(Unit) { refresh() }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (!authInProgress) scope.launch { refresh() }
-    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { refresh() } }
     LaunchedEffect(screen) {
         if (screen is Screen.Pending || screen is Screen.Invited || screen is Screen.FaceReady || screen is Screen.Rejected) {
             while (true) {
@@ -300,20 +317,45 @@ private fun AppRoot(activity: Activity) {
     }
 
     fun googleSignIn() = scope.launch {
-        if (authInProgress) return@launch
         busy = true
-        authInProgress = true
+        var warning: String? = null
         try {
-            Repo.googleSignIn(activity as androidx.activity.ComponentActivity)
-            authInProgress = false
-            refresh()
+            // FIX LOGIN v1.4.31: batas waktu keras 120 detik untuk alur OAuth.
+            // Bila halaman Google/Appwrite di browser menggantung (loading terus
+            // tanpa kembali ke aplikasi), aplikasi berhenti menunggu, menutup state
+            // "Menghubungkan...", dan menampilkan petunjuk yang jelas alih-alih
+            // berhenti di loading tanpa batas waktu.
+            withTimeout(120_000L) {
+                Repo.googleSignIn(activity as androidx.activity.ComponentActivity)
+            }
+        } catch (e: TimeoutCancellationException) {
+            warning = "Login berhenti terlalu lama di browser (halaman Google/Appwrite terus memuat). " +
+                "Tutup halaman itu, kembali ke aplikasi, lalu tekan 'Masuk dengan Google' lagi. " +
+                "Jika masih berhenti, periksa koneksi internet atau coba akun Google lain."
         } catch (e: Exception) {
-            authInProgress = false
-            notice = "Login Google gagal: ${e.message ?: e.javaClass.simpleName}"
-        } finally {
-            authInProgress = false
-            busy = false
+            val raw = e.message ?: e.javaClass.simpleName
+            warning = when {
+                raw.contains("cancelled", ignoreCase = true) ->
+                    "Login tidak selesai di browser. Tutup halaman login lalu tekan 'Masuk dengan Google' lagi."
+                raw.contains("cookie", ignoreCase = true) ->
+                    "Browser mengembalikan data login tidak lengkap. Tutup halaman Google/Appwrite lalu tekan 'Masuk dengan Google' lagi."
+                else -> "Login Google gagal: $raw"
+            }
         }
+        // FIX LOGIN v1.4.31: pulihkan otomatis bila sesi Appwrite sebenarnya sudah
+        // sah. Sering kali halaman web sempat membuat sesi di server tetapi gagal
+        // mengembalikan aplikasi (deep-link appwrite-callback tidak tereksekusi),
+        // sehingga cukup satu panggilan profil untuk langsung masuk dashboard
+        // tanpa login ulang dari awal.
+        var sessionOk = Repo.user != null
+        if (!sessionOk) sessionOk = runCatching { Repo.loadUser() }.getOrNull() != null
+        if (sessionOk) {
+            notice = null
+            refresh()
+        } else {
+            notice = warning ?: "Login tidak menghasilkan sesi yang sah. Tutup halaman browser lalu tekan 'Masuk dengan Google' lagi."
+        }
+        busy = false
     }
 
     // ---------- Gerbang password & sidik jari ----------
@@ -361,8 +403,8 @@ private fun AppRoot(activity: Activity) {
 
     fun resetPasswordViaGoogle(emp: Employee, pw: String, onDone: (String?) -> Unit) = scope.launch {
         try {
-            val (unlockToken, _) = Repo.forgotPassword(pw)
-            UnlockStore.saveToken(ctx, unlockToken)
+            val res = Repo.forgotPassword(pw)
+            UnlockStore.saveToken(ctx, res.optString("unlockToken"))
             gatePassed = true
             onDone(null)
             val fresh = Repo.employee(emp.uid) ?: emp
@@ -635,7 +677,7 @@ private fun AppRoot(activity: Activity) {
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.Rejected -> RejectedScreen(s.rejection, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
-            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometricEnabled, contact = office.hrContact,
+            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometric, contact = office.hrContact,
                 busy = busy, forgotFlow = forgotFlow,
                 onUnlockPassword = { pw, onDone -> unlockViaPassword(s.emp, pw, onDone) },
                 onUnlockBiometric = { onDone -> unlockViaBiometric(s.emp, onDone) },
@@ -958,7 +1000,6 @@ private fun HomeScreen(
     onLogout: () -> Unit
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var networkAvailable by remember { mutableStateOf(DeviceStatus.hasValidatedInternet(ctx)) }
     var deviceSecurity by remember { mutableStateOf(SecurityGuard.check(ctx)) }
     LaunchedEffect(Unit) {
@@ -987,7 +1028,6 @@ private fun HomeScreen(
     var pwSet by remember { mutableStateOf(false) }
     var bioEnabled by remember { mutableStateOf(false) }
     var pendingBioEnable by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableIntStateOf(0) }
     LaunchedEffect(selectedTab) {
         if (selectedTab == 6) {
             runCatching {
@@ -1046,6 +1086,7 @@ private fun HomeScreen(
             }
         } finally { securityBusy = false }
     }
+    var selectedTab by remember { mutableIntStateOf(0) }
     // Riwayat navigasi tab: tombol Back mengembalikan halaman sebelumnya,
     // bukan langsung menutup Activity. Dialog Compose tetap menangani Back-nya sendiri.
     val tabBackStack = remember { mutableStateListOf<Int>() }
@@ -1939,7 +1980,7 @@ private fun HomeScreen(
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
     if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo, subReason, otherReason -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo, subReason, otherReason) })
     passwordDialogMode?.let { mode ->
-        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy, message = securityMsg,
+        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy,
             onSubmit = { current, newPw, onDone -> scope.launch {
                 securityBusy = true
                 try {

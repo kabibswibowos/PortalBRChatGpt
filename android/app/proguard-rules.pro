@@ -1,4 +1,4 @@
-# RD-10: Aturan R8 untuk rilis Portal BR v1.4.29.
+# RD-10: Aturan R8 untuk rilis Portal BR v1.4.31.
 # Tujuan: APK menyusut & obfuscated tanpa mematahkan SDK yang memakai
 # refleksi/internal (Appwrite, TFLite, ML Kit, OkHttp, Firebase, WorkManager).
 
