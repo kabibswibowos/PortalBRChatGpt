@@ -836,10 +836,10 @@ private fun HomeScreen(
     var calendarMonth by remember { mutableStateOf(LocalDate.now(Config.ZONE).withDayOfMonth(1)) }
     var selectedCalendarDate by remember { mutableStateOf(LocalDate.now(Config.ZONE)) }
     val calendarYear = calendarMonth.year
-    var holidayRows by remember { mutableStateOf<List>>(emptyList()) }
+    var holidayRows by remember { mutableStateOf<List<Map<String, Any?>>>>(emptyList()) }
     var calendarLoading by remember { mutableStateOf(false) }
     var calendarError by remember { mutableStateOf<String?>(null) }
-    var mandorRows by remember { mutableStateOf<List>>(emptyList()) }
+    var mandorRows by remember { mutableStateOf<List<Map<String, Any?>>>>(emptyList()) }
     var mandorLoading by remember { mutableStateOf(false) }
     var mandorActionId by remember { mutableStateOf<String?>(null) }
     var mandorMessage by remember { mutableStateOf<String?>(null) }
@@ -866,11 +866,11 @@ private fun HomeScreen(
             finally { mandorActionId = null }
         }
     }
-    var notices by remember { mutableStateOf<List>>(emptyList()) }
-    var correctionHistory by remember { mutableStateOf<List>>(emptyList()) }
-    var warningLetters by remember { mutableStateOf<List>>(emptyList()) }
+    var notices by remember { mutableStateOf<List<Map<String, Any?>>>>(emptyList()) }
+    var correctionHistory by remember { mutableStateOf<List<Map<String, Any?>>>>(emptyList()) }
+    var warningLetters by remember { mutableStateOf<List<Map<String, Any?>>>>(emptyList()) }
     var noticeStatus by remember { mutableStateOf<String?>(null) }
-    var selectedNotice by remember { mutableStateOf?>(null) }
+    var selectedNotice by remember { mutableStateOf<Map<String, Any?>?>(null) }
     fun noticeId(n: Map<String, Any?>): String = (n["id"] ?: n["\u0024id"] ?: "${n["waktu"]}|${n["judul"]}").toString()
     val unreadNoticeCount = notices.count { it["read"] != true }
     var gpsBusy by remember { mutableStateOf(false) }
@@ -1398,7 +1398,7 @@ private fun EmployeeMonthlyCalendar(
     emp: Employee,
     month: LocalDate,
     selectedDate: LocalDate,
-    rows: List>,
+    rows: List<Map<String, Any?>>,
     loading: Boolean,
     error: String?,
     onPreviousMonth: () -> Unit,
