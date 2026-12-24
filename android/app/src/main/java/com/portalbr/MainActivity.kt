@@ -65,7 +65,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Api.init(applicationContext)
@@ -119,6 +119,7 @@ private sealed interface Screen {
     data class Invited(val emp: Employee) : Screen
     data class FaceReady(val emp: Employee) : Screen
     data class Rejected(val rejection: RegistrationRejection) : Screen
+    data class Locked(val emp: Employee, val biometricEnabled: Boolean) : Screen
     data class Home(val emp: Employee) : Screen
 }
 
@@ -136,8 +137,9 @@ private fun AppRoot(activity: Activity) {
     val scope = rememberCoroutineScope()
     val engine = remember { FaceEngine(ctx) }
     var guard by remember { mutableStateOf(SecurityGuard.check(ctx)) }
+    // RD-11: pemeriksaan keamanan hanya saat aplikasi kembali aktif (ON_RESUME)
+    // dan sebelum absensi; loop 3 detik yang membebani baterai dihapus.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { guard = SecurityGuard.check(ctx) }
-    LaunchedEffect(Unit) { while (true) { delay(3000); guard = SecurityGuard.check(ctx) } }
 
     var permsOk by remember { mutableStateOf(hasCore(ctx)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permsOk = hasCore(ctx) }
@@ -159,6 +161,11 @@ private fun AppRoot(activity: Activity) {
     if (!permsOk) { Centered("Izin Diperlukan", "Aplikasi membutuhkan izin Kamera dan Lokasi untuk absensi.") { Button({ permLauncher.launch(needed()) }) { Text("Berikan izin") } }; return }
 
     var screen by remember { mutableStateOf<Screen>(Screen.Loading) }
+    // Gerbang password: selama pengguna belum membuat password, aplikasi langsung
+    // terbuka setelah login Google. Begitu password sudah dibuat, setiap kali
+    // aplikasi dibuka (sesi baru) harus memasukkan password / sidik jari dulu.
+    var gatePassed by remember { mutableStateOf(false) }
+    var forgotFlow by remember { mutableStateOf(false) }
     var office by remember { mutableStateOf(OfficeConfig()) }
     var capture by remember { mutableStateOf<Mode?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -231,17 +238,22 @@ private fun AppRoot(activity: Activity) {
             if (u == null) { screen = Screen.Login; return }
             try {
                 // Satu request bootstrap mengambil profil, konfigurasi kantor,
-                // dan status penolakan agar ON_RESUME tidak menggandakan request.
-                val (e, officeConfig, rejection) = Repo.bootstrap(u.uid)
-                office = officeConfig
+                // status penolakan, dan status password agar ON_RESUME tidak
+                // menggandakan request.
+                val bs = Repo.bootstrap(u.uid)
+                office = bs.office
                 Reminders.setUid(ctx, u.uid)
+                val e = bs.emp
                 when {
-                    rejection != null -> screen = Screen.Rejected(rejection)
+                    bs.rejection != null -> screen = Screen.Rejected(bs.rejection)
                     e == null -> { draft = draft.copy(name = draft.name.ifBlank { u.displayName ?: "" }); screen = Screen.Register }
                     e.status == "pending" -> screen = Screen.Pending(e)
                     e.status == "invited" -> screen = Screen.Invited(e)
                     e.status == "face_ready" -> screen = Screen.FaceReady(e)
                     !e.active -> screen = Screen.Pending(e)
+                    // Alur baru: password tersimpan di server. Belum dibuat ->
+                    // langsung terbuka. Sudah dibuat -> gerbang password/sidik jari.
+                    bs.passwordSet && !gatePassed -> screen = Screen.Locked(e, bs.biometricEnabled)
                     else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); PushMessaging.sync(ctx); loadHome(e); screen = Screen.Home(e) }
                 }
             } catch (e: Exception) {
@@ -264,13 +276,21 @@ private fun AppRoot(activity: Activity) {
         }
     }
 
-    fun androidId() = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+    fun androidId(): String {
+        // SD-05: ID perangkat diikat ke kunci EC AndroidKeyStore yang tidak dapat
+        // diekspor/dipalsukan; ANDROID_ID hanya fallback terakhir.
+        return KeystoreDevice.deviceId(ctx).ifBlank {
+            Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        }
+    }
 
     fun signOut() = scope.launch {
         try { PushMessaging.unregister(ctx) } catch (_: Exception) { }
         try { Repo.signOut() } catch (_: Exception) { }
         try { CredentialManager.create(ctx).clearCredentialState(ClearCredentialStateRequest()) } catch (_: Exception) { }
         Reminders.clear(ctx); Reminders.setUid(ctx, null)
+        UnlockStore.clear(ctx)
+        gatePassed = false
         screen = Screen.Login
     }
 
@@ -281,6 +301,63 @@ private fun AppRoot(activity: Activity) {
             refresh()
         } catch (e: Exception) { notice = "Login Google gagal: ${e.message}" }
         busy = false
+    }
+
+    // ---------- Gerbang password & sidik jari ----------
+    fun unlockViaPassword(emp: Employee, pw: String, onDone: (String?) -> Unit) = scope.launch {
+        try {
+            val res = Repo.verifyPassword(pw, androidId())
+            UnlockStore.saveToken(ctx, res.optString("unlockToken"))
+            gatePassed = true
+            onDone(null)
+            // Server dapat mengikat ulang perangkat (ganti HP cukup email + password);
+            // muat profil terbaru agar deviceId klien cocok dengan server.
+            val fresh = Repo.employee(emp.uid) ?: emp
+            loadHome(fresh)
+            screen = Screen.Home(fresh)
+        } catch (e: Exception) {
+            onDone(e.message ?: "Password salah atau tidak dapat diperiksa.")
+        }
+    }
+
+    fun unlockViaBiometric(emp: Employee, onDone: (String?) -> Unit) = scope.launch {
+        val token = UnlockStore.token(ctx)
+        when {
+            token == null -> onDone("Sesi sidik jari belum ada. Masukkan password terlebih dahulu.")
+            !BiometricSupport.enrolled(ctx) -> onDone("Sidik jari belum didaftarkan di perangkat ini. Masukkan password.")
+            else -> BiometricSupport.prompt(activity as androidx.fragment.app.FragmentActivity, "Buka Portal BR",
+                "Konfirmasi sidik jari untuk membuka aplikasi",
+                onSuccess = {
+                    scope.launch {
+                        try {
+                            Repo.verifyUnlockToken(token, androidId())
+                            gatePassed = true
+                            onDone(null)
+                            val fresh = Repo.employee(emp.uid) ?: emp
+                            loadHome(fresh)
+                            screen = Screen.Home(fresh)
+                        } catch (e: Exception) {
+                            UnlockStore.clear(ctx)
+                            onDone("Sesi sidik jari kedaluwarsa. Masukkan password sekali lagi.")
+                        }
+                    }
+                },
+                onError = { msg -> if (msg.isNotBlank()) onDone("Sidik jari ditolak: $msg") else onDone(null) })
+        }
+    }
+
+    fun resetPasswordViaGoogle(emp: Employee, pw: String, onDone: (String?) -> Unit) = scope.launch {
+        try {
+            val res = Repo.forgotPassword(pw)
+            UnlockStore.saveToken(ctx, res.optString("unlockToken"))
+            gatePassed = true
+            onDone(null)
+            val fresh = Repo.employee(emp.uid) ?: emp
+            loadHome(fresh)
+            screen = Screen.Home(fresh)
+        } catch (e: Exception) {
+            onDone(e.message ?: "Gagal mengatur ulang password.")
+        }
     }
 
     fun submitRegistration() = scope.launch {
@@ -397,18 +474,12 @@ private fun AppRoot(activity: Activity) {
                 notice = "Data lokasi sudah kedaluwarsa saat verifikasi wajah. Silakan ulangi absensi agar lokasi diperbarui."
                 return@launch
             }
-            // Data biometrik kosong/rusak tidak boleh membuat aplikasi crash.
-            if (r.embeddings.isEmpty() || emp.face.isEmpty() || emp.face.any { it.size != Employee.DIM }) {
-                floatingNotice = "Data wajah belum lengkap atau rusak. Hubungi HR untuk memperbarui pendaftaran wajah."
-                return@launch
-            }
-            val best = r.embeddings.maxOfOrNull { e ->
-                if (e.size != Employee.DIM) -1f else emp.face.maxOfOrNull { FaceEngine.cosine(e, it) } ?: -1f
-            } ?: -1f
+            // SD-02: templat wajah tidak lagi tersimpan di perangkat. Kecocokan
+            // dihitung ulang SERVER dari potongan wajah yang diunggah (KR-01);
+            // pemeriksaan klien hanya liveness & anti-spoof ringan sebelum unggah.
             val fail: String? = when {
                 r.spoofScore > office.spoofThreshold -> "Pengambilan gambar gagal, wajah kurang jelas."
                 r.startSimilarity < 0.5f -> "Pengambilan gambar gagal, wajah kurang jelas."
-                best < office.faceThreshold -> "Pengambilan gambar gagal, wajah kurang jelas."
                 else -> null
             }
             if (fail != null) {
@@ -418,9 +489,11 @@ private fun AppRoot(activity: Activity) {
                 return@launch
             }
             // Foto hanya dikirim setelah verifikasi wajah lolos. Backend memvalidasi ulang
-            // akun, perangkat, GPS, jadwal, skor, dan status absensi sebelum menyimpan foto/data.
-            // Perangkat kosong akan diikat backend secara atomik hanya jika absensi berhasil.
+            // akun, perangkat, GPS, jadwal, kecocokan wajah server, dan status absensi
+            // sebelum menyimpan foto/data. Perangkat kosong diikat backend secara atomik.
             val jpeg = PhotoStorage.toJpeg(r.photo)
+            val cropJpeg = r.faceCrop?.takeIf { !it.isRecycled }?.let { PhotoStorage.toJpeg(it, 320, 85) }
+            val sec = SecurityGuard.check(ctx)
             val ts = Repo.submitAttendance(
                 type = type,
                 emp = emp,
@@ -429,11 +502,14 @@ private fun AppRoot(activity: Activity) {
                 accuracy = loc.accuracy.toDouble(),
                 locationAgeMs = locationAgeMs,
                 locationTimeMillis = loc.time,
-                faceScore = best.toDouble(),
+                faceScore = -1.0, // skor kecocokan kini dihitung server (KR-01)
                 spoofScore = r.spoofScore.toDouble(),
                 startSimilarity = r.startSimilarity.toDouble(),
                 deviceId = androidId(),
-                photoJpeg = jpeg
+                photoJpeg = jpeg,
+                faceCropJpeg = cropJpeg,
+                mockLocation = SecurityGuard.mockLocationSeen,
+                securityOk = sec.ok
             )
             pendingLoc = null
             Reminders.markDone(ctx, type)
@@ -478,6 +554,7 @@ private fun AppRoot(activity: Activity) {
             }
         } finally {
             if (!r.photo.isRecycled) r.photo.recycle()
+            r.faceCrop?.takeIf { !it.isRecycled }?.recycle()
             busy = false
         }
     }
@@ -545,6 +622,13 @@ private fun AppRoot(activity: Activity) {
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.Rejected -> RejectedScreen(s.rejection, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
+            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometric, contact = office.hrContact,
+                busy = busy, forgotFlow = forgotFlow,
+                onUnlockPassword = { pw, onDone -> unlockViaPassword(s.emp, pw, onDone) },
+                onUnlockBiometric = { onDone -> unlockViaBiometric(s.emp, onDone) },
+                onReauthGoogle = { forgotFlow = true; googleSignIn() },
+                onSubmitForgot = { pw, onDone -> forgotFlow = false; resetPasswordViaGoogle(s.emp, pw, onDone) },
+                onLogout = { signOut() })
             is Screen.Home -> HomeScreen(s.emp, office, today, history, permissionHistory, overtimeHistory, overtimeToday,
                 onIn = { startAttendance(Mode.CHECK_IN, s.emp) }, onOut = { startAttendance(Mode.CHECK_OUT, s.emp) },
                 onStartOvertime = { reason, endTime -> scope.launch {
@@ -553,7 +637,7 @@ private fun AppRoot(activity: Activity) {
                     catch (e: Exception) { notice = "Gagal mengajukan lembur: ${e.message}" }
                     finally { busy = false }
                 } },
-                onRequest = { category, startDate, endDate, reason, requestedTime, photo -> scope.launch {
+                onRequest = { category, startDate, endDate, reason, requestedTime, photo, subReason, otherReason -> scope.launch {
                     busy = true
                     var uploadedAttachmentFileId: String? = null
                     try {
@@ -569,7 +653,8 @@ private fun AppRoot(activity: Activity) {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
                                 val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentFileId = fileId; fileId
                             }
-                            Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath, requestedTime)
+                            Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath, requestedTime,
+                                subReason = subReason, otherReason = otherReason)
                             notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
                         }
                         loadHome(s.emp)
@@ -855,7 +940,7 @@ private fun HomeScreen(
     emp: Employee, officeConfig: OfficeConfig, today: DocumentSnapshot?, history: List<DayRecord>,
     permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: DocumentSnapshot?,
     onIn: () -> Unit, onOut: () -> Unit, onStartOvertime: (String, String) -> Unit,
-    onRequest: (String, String, String, String, String?, ByteArray?) -> Unit,
+    onRequest: (String, String, String, String, String?, ByteArray?, String?, String?) -> Unit,
     onCorrection: suspend (String, String, String, String) -> Unit,
     onLogout: () -> Unit
 ) {
@@ -881,6 +966,71 @@ private fun HomeScreen(
     var correctionReason by remember { mutableStateOf("") }
     var correctionBusy by remember { mutableStateOf(false) }
     var correctionMessage by remember { mutableStateOf<String?>(null) }
+    // ---------- Keamanan akun: buat/ubah password & saklar sidik jari ----------
+    var securityBusy by remember { mutableStateOf(false) }
+    var securityMsg by remember { mutableStateOf<String?>(null) }
+    var passwordDialogMode by remember { mutableStateOf<String?>(null) } // "buat" | "ubah"
+    var pwSet by remember { mutableStateOf(false) }
+    var bioEnabled by remember { mutableStateOf(false) }
+    var pendingBioEnable by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 6) {
+            runCatching {
+                val (ps, bio) = Repo.passwordStatus()
+                pwSet = ps; bioEnabled = bio
+            }
+        }
+    }
+    fun confirmBiometricPrompt() {
+        val act = ctx as? androidx.fragment.app.FragmentActivity ?: return
+        BiometricSupport.prompt(act, "Konfirmasi Sidik Jari", "Gunakan sidik jari untuk mengaktifkan masuk cepat",
+            onSuccess = { securityMsg = "Masuk dengan sidik jari AKTIF. Saat berikutnya membuka aplikasi, sidik jari diminta otomatis (tombol Batal tersedia untuk password)." },
+            onError = { msg ->
+                scope.launch {
+                    runCatching { Repo.setBiometric(false, null) }
+                    bioEnabled = false
+                    securityMsg = if (msg.isBlank()) "Sidik jari tidak dikonfirmasi, saklar dimatikan." else "Sidik jari tidak dikonfirmasi ($msg), saklar dimatikan."
+                }
+            })
+    }
+    fun afterPasswordSaved(token: String) {
+        UnlockStore.saveToken(ctx, token)
+        pwSet = true
+        if (pendingBioEnable) {
+            pendingBioEnable = false
+            scope.launch {
+                securityBusy = true
+                try {
+                    Repo.setBiometric(true, token)
+                    bioEnabled = true
+                    confirmBiometricPrompt()
+                } catch (e: Exception) {
+                    securityMsg = e.message ?: "Gagal mengaktifkan sidik jari."
+                } finally { securityBusy = false }
+            }
+        }
+    }
+    fun toggleBiometric(want: Boolean) = scope.launch {
+        securityBusy = true
+        try {
+            if (want) {
+                val token = UnlockStore.token(ctx)
+                try {
+                    Repo.setBiometric(true, token)
+                    bioEnabled = true
+                    confirmBiometricPrompt()
+                } catch (e: Exception) {
+                    // Token buka kunci kedaluwarsa: minta password dulu, lalu lanjut.
+                    pendingBioEnable = true
+                    passwordDialogMode = "ubah"
+                }
+            } else {
+                Repo.setBiometric(false, null)
+                bioEnabled = false
+                securityMsg = "Masuk dengan sidik jari dimatikan. Password tetap berlaku."
+            }
+        } finally { securityBusy = false }
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
     // Riwayat navigasi tab: tombol Back mengembalikan halaman sebelumnya,
     // bukan langsung menutup Activity. Dialog Compose tetap menangani Back-nya sendiri.
@@ -1088,7 +1238,7 @@ private fun HomeScreen(
                 val menuItems = buildList {
                     add(Triple(0, R.drawable.home_house, "Beranda")); add(Triple(3, R.drawable.notification_bell, "Notifikasi")); add(Triple(1, R.drawable.attendance_history, "Riwayat Absensi"))
                     if (emp.isCoordinator) add(Triple(7, R.drawable.team_approval, "Persetujuan Lembur Tim"))
-                    add(Triple(8, R.drawable.leave_request, "Saldo & Riwayat Cuti")); add(Triple(4, R.drawable.employee_profile, "Profil Saya")); add(Triple(6, R.drawable.schedule_adjust, "Pengaturan"))
+                    add(Triple(8, R.drawable.leave_request, "Saldo & Riwayat Cuti")); add(Triple(4, R.drawable.ic_person_silhouette, "Profil Saya")); add(Triple(6, R.drawable.schedule_adjust, "Pengaturan"))
                 }
                 menuItems.forEach { (tab, artwork, label) ->
                     NavigationDrawerItem(
@@ -1170,13 +1320,13 @@ private fun HomeScreen(
                 NavigationBarItem(selected = selectedTab == 1, onClick = { navigateToTab(1) },
                     icon = { FeatureArtwork(R.drawable.attendance_history, Modifier.size(26.dp), "Riwayat") }, label = { Text("Riwayat") })
                 NavigationBarItem(selected = selectedTab == 4, onClick = { navigateToTab(4) },
-                    icon = { FeatureArtwork(R.drawable.employee_profile, Modifier.size(26.dp), "Profil") }, label = { Text("Profil") })
+                    icon = { FeatureArtwork(R.drawable.ic_person_silhouette, Modifier.size(26.dp), "Profil") }, label = { Text("Profil") })
             }
         }
     ) { inset ->
         Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (selectedTab) {
                 0 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1207,7 +1357,6 @@ private fun HomeScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(Modifier.height(8.dp))
                     Card(
                         colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
@@ -1470,6 +1619,29 @@ private fun HomeScreen(
                         }
                     }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                        Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("KEAMANAN AKUN", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text("Password disimpan di database perusahaan (terenkripsi). Saat berganti HP, cukup masuk dengan akun Google dan password Anda.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            if (!pwSet) {
+                                Button(onClick = { passwordDialogMode = "buat" }, enabled = !securityBusy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Teal)) { Text("Buat Password") }
+                                Text("Selama password belum dibuat, aplikasi langsung terbuka setelah login Google. Setelah dibuat, buka aplikasi wajib memasukkan password atau sidik jari.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Button(onClick = { passwordDialogMode = "ubah" }, enabled = !securityBusy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Teal)) { Text("Ubah Password") }
+                            }
+                            HorizontalDivider()
+                            Text("MASUK DENGAN SIDIK JARI", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Switch(checked = bioEnabled, enabled = !securityBusy && BiometricSupport.enrolled(ctx), onCheckedChange = { toggleBiometric(it) })
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Buka aplikasi dengan sidik jari", color = Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                    Text(if (!BiometricSupport.enrolled(ctx)) "Sidik jari belum didaftarkan pada perangkat ini."
+                                         else "Saat aktif, permintaan sidik jari menjadi cara buka default; tombol Batal tersedia untuk memasukkan password.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            securityMsg?.let { Text(it, color = Teal, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             Text("NOTIFIKASI PRIBADI", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             Text(if (notificationAllowed) "Izin notifikasi Android aktif." else "Izin notifikasi Android belum aktif. Pengingat dan pemberitahuan mungkin tidak muncul.", color = if (notificationAllowed) Teal else androidx.compose.ui.graphics.Color(0xFFB7791F), style = MaterialTheme.typography.bodySmall)
@@ -1509,6 +1681,7 @@ private fun HomeScreen(
                             } ?: "Belum ada koneksi berhasil sejak aplikasi dibuka"
                             ProfileField("Terakhir berhasil", lastSync)
                             Api.lastError?.takeIf { it.isNotBlank() }?.let { ProfileField("Error terakhir", it.take(140)) }
+                            ProfileField("Konfigurasi timeout", if (Api.timeoutConfigured) "Aktif (60 s)" else "Gagal: ${Api.timeoutError ?: "-"}")
                             HorizontalDivider()
                             ProfileField("USB debugging", if (deviceSecurity.usbDebug) "Terdeteksi aktif" else "Tidak terdeteksi")
                             ProfileField("Root", if (deviceSecurity.root) "Terdeteksi" else "Tidak terdeteksi")
@@ -1566,6 +1739,7 @@ private fun HomeScreen(
                         val adjustment = (ls["adjustment"] as? Number)?.toDouble() ?: 0.0
                         val used = (ls["used"] as? Number)?.toDouble() ?: 0.0
                         val balance = (ls["balance"] as? Number)?.toDouble() ?: 0.0
+                        val pendingPolicy = (ls["pendingPolicyDays"] as? Number)?.toDouble() ?: 0.0
                         Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 Text("SISA SALDO CUTI", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
@@ -1575,6 +1749,19 @@ private fun HomeScreen(
                                 ProfileField("Sisa tahun sebelumnya", "${carry.toInt()} hari")
                                 ProfileField("Penyesuaian HR", "${adjustment.toInt()} hari")
                                 ProfileField("Cuti digunakan", "${used.toInt()} hari")
+                                if (pendingPolicy > 0) ProfileField("Menunggu kebijakan HR", "${pendingPolicy.toInt()} hari")
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("TOLERANSI CUTI KHUSUS", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                                Text("Tidak memotong saldo cuti sesuai ketentuan perusahaan:", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                ProfileField("Menikah", "3 hari pertama")
+                                ProfileField("Keluarga meninggal", "2 hari pertama")
+                                ProfileField("Opname di rumah sakit", "Tanpa batas lamanya")
+                                ProfileField("Bencana alam", "Tanpa batas lamanya")
+                                HorizontalDivider()
+                                Text("Cuti tahunan menempel tanggal merah/Minggu: potongan 3 hari. Selasa–Jumat tidak menempel: dihitung 1 hari. Kelebihan toleransi Menikah langsung memotong saldo; Keluarga Meninggal dan Lainnya menunggu kebijakan HR. Kelebihan yang berdekatan tanggal merah/Minggu ditentukan HR (1 atau 3 hari).", color = Muted, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         Text("RIWAYAT PENGGUNAAN CUTI", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
@@ -1585,7 +1772,9 @@ private fun HomeScreen(
                             Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                                 Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("${item["startDate"] ?: "—"}${if (item["endDate"] != item["startDate"]) " – ${item["endDate"]}" else ""}", color = Navy, fontWeight = FontWeight.Bold)
-                                    Text("${item["days"] ?: 0} hari · ${item["status"]?.toString()?.uppercase() ?: "PENDING"}", color = if (item["status"] == "approved") Teal else Muted, fontWeight = FontWeight.SemiBold)
+                                    Text("${item["subReason"] ?: "Cuti Tahunan"} · ${item["status"]?.toString()?.uppercase() ?: "PENDING"}", color = if (item["status"] == "approved") Teal else Muted, fontWeight = FontWeight.SemiBold)
+                                    Text("${item["days"] ?: 0} hari memotong saldo${if (((item["pendingDays"] as? Number)?.toDouble() ?: 0.0) > 0.0) " · ${item["pendingDays"]} hari menunggu kebijakan HR" else ""}", color = if (item["status"] == "approved") Teal else Muted, fontWeight = FontWeight.SemiBold)
+                                    item["explanation"]?.toString()?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                                     Text(item["reason"]?.toString().orEmpty(), color = Ink, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -1734,7 +1923,24 @@ private fun HomeScreen(
         } },
         confirmButton = { TextButton(onClick = { val r = overtimeReason.trim(); val t = overtimeEndTime.trim(); if (r.isNotEmpty() && runCatching { LocalTime.parse(t); true }.getOrDefault(false)) { showOvertime = false; overtimeReason = ""; onStartOvertime(r, t) } }) { Text("Kirim Pengajuan") } },
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
-    if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo) })
+    if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo, subReason, otherReason -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo, subReason, otherReason) })
+    passwordDialogMode?.let { mode ->
+        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy,
+            onSubmit = { current, newPw, onDone -> scope.launch {
+                securityBusy = true
+                try {
+                    val (token, _) = if (mode == "buat") Repo.createPassword(newPw) else Repo.changePassword(current, newPw)
+                    afterPasswordSaved(token)
+                    securityMsg = if (mode == "buat")
+                        "Password berhasil dibuat. Berikutnya membuka aplikasi wajib password atau sidik jari."
+                    else "Password berhasil diubah. Sesi sidik jari lama otomatis dicabut."
+                    onDone(null)
+                } catch (e: Exception) {
+                    onDone(e.message ?: "Gagal menyimpan password.")
+                } finally { securityBusy = false }
+            } },
+            onDismiss = { passwordDialogMode = null })
+    }
     selectedNotice?.let { n ->
         AlertDialog(onDismissRequest = { selectedNotice = null },
             title = { Text(n["judul"].toString().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = FontWeight.Bold) },
@@ -2061,12 +2267,25 @@ private fun EmployeeMonthlyCalendar(
 @Composable
 private fun UnifiedRequestDialog(
     emp: Employee, onDismiss: () -> Unit,
-    onSubmit: (String, String, String, String, String?, ByteArray?) -> Unit
+    onSubmit: (String, String, String, String, String?, ByteArray?, String?, String?) -> Unit
 ) {
     val ctx = LocalContext.current
-    val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Izin Keluar Sementara", "Tidak Masuk", "Cuti")
+    val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Izin Keluar Sementara", "Tidak Masuk", "Ambil Cuti")
+    // Sub-alasan cuti (muncul ketika "Ambil Cuti" dipilih) beserta toleransi perusahaan.
+    data class CutiAlasan(val label: String, val key: String?, val toleransi: String)
+    val cutiReasons = listOf(
+        CutiAlasan("Cuti Tahunan", null, "potongan mengikuti aturan hari merah (3/1 hari)"),
+        CutiAlasan("Menikah", "menikah", "3 hari pertama gratis; kelebihan langsung memotong saldo"),
+        CutiAlasan("Keluarga Meninggal", "keluarga_meninggal", "2 hari pertama gratis; kelebihan menunggu kebijakan HR"),
+        CutiAlasan("Opname di Rumah Sakit", "opname_rs", "gratis berapa pun lamanya, tidak memotong saldo"),
+        CutiAlasan("Bencana Alam", "bencana_alam", "gratis berapa pun lamanya, tidak memotong saldo"),
+        CutiAlasan("Lainnya", "lainnya", "menunggu kebijakan HR")
+    )
     var category by remember { mutableStateOf(categories[0]) }
     var expanded by remember { mutableStateOf(false) }
+    var subReason by remember { mutableStateOf(cutiReasons[0]) }
+    var subExpanded by remember { mutableStateOf(false) }
+    var otherReason by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
     var startDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
     var endDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
@@ -2076,6 +2295,8 @@ private fun UnifiedRequestDialog(
     var photo by remember { mutableStateOf<ByteArray?>(null) }
     var photoLabel by remember { mutableStateOf("Belum ada foto (opsional)") }
     var camUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var cutiPreview by remember { mutableStateOf<String?>(null) }
+    var cutiBusy by remember { mutableStateOf(false) }
     val maxBytes = 2 * 1024 * 1024
 
     fun chooseDate(initial: String, update: (String) -> Unit) {
@@ -2105,11 +2326,24 @@ private fun UnifiedRequestDialog(
     val isLate = category == "Datang Terlambat"
     val isEarlyOut = category == "Izin Pulang Lebih Cepat"
     val isTempOut = category == "Izin Keluar Sementara"
+    val isCuti = category == "Ambil Cuti"
     val from = runCatching { LocalTime.parse(fromTime) }.getOrNull()
     val to = runCatching { LocalTime.parse(toTime) }.getOrNull()
     val validRange = from != null && to != null && to.isAfter(from)
     // Semua waktu HH:mm yang valid diterima, termasuk 00:00.
     val validTime = runCatching { LocalTime.parse(requestedTime) }.isSuccess
+    val datesOk = runCatching { !LocalDate.parse(endDate).isBefore(LocalDate.parse(startDate)) }.getOrDefault(false)
+    // Pratinjau pemotongan saldo langsung dari mesin cuti di server.
+    LaunchedEffect(category, subReason.key, startDate, endDate) {
+        if (isCuti && datesOk) {
+            cutiBusy = true
+            runCatching {
+                val r = Repo.hitungCuti(startDate, endDate, subReason.key)
+                cutiPreview = r["ringkasan"]?.toString()
+            }.onFailure { cutiPreview = null }
+            cutiBusy = false
+        } else cutiPreview = null
+    }
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Pengajuan Izin") },
         modifier = Modifier.fillMaxWidth(0.96f),
@@ -2120,10 +2354,7 @@ private fun UnifiedRequestDialog(
                 OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) { Text("Jenis pengajuan: $category") }
                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                     categories.forEach { item ->
-                        DropdownMenuItem(text = { Text(item) }, onClick = {
-                            category = item; expanded = false
-                            if (item == "Cuti") reason = "Ambil cuti" else if (reason == "Ambil cuti") reason = ""
-                        })
+                        DropdownMenuItem(text = { Text(item) }, onClick = { category = item; expanded = false; cutiPreview = null })
                     }
                 }
             }
@@ -2150,7 +2381,34 @@ private fun UnifiedRequestDialog(
                         isError = toTime.length == 5 && !validRange)
                 }
             }
-            OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text(when (category) { "Cuti" -> "Alasan cuti"; "Izin Pulang Lebih Cepat" -> "Alasan pulang lebih cepat"; else -> "Alasan" }) }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            if (isCuti) {
+                // Menu baru muncul ketika karyawan memilih "Ambil Cuti".
+                Text("Alasan cuti", color = Muted, style = MaterialTheme.typography.labelMedium)
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { subExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(subReason.label, modifier = Modifier.weight(1f)); Text("▾")
+                    }
+                    DropdownMenu(expanded = subExpanded, onDismissRequest = { subExpanded = false }) {
+                        cutiReasons.forEach { item ->
+                            DropdownMenuItem(text = { Column { Text(item.label); Text(item.toleransi, style = MaterialTheme.typography.bodySmall, color = Muted) } },
+                                onClick = { subReason = item; subExpanded = false })
+                        }
+                    }
+                }
+                if (subReason.key == "lainnya") {
+                    // Memilih "Lainnya" membuka kolom alasan lainnya.
+                    OutlinedTextField(value = otherReason, onValueChange = { if (it.length <= 256) otherReason = it },
+                        label = { Text("Tuliskan alasan lainnya") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                }
+                Surface(color = TealPale, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        if (cutiBusy) "Menghitung pemotongan saldo..." else cutiPreview ?: "Pilih tanggal untuk melihat perhitungan pemotongan saldo cuti.",
+                        Modifier.padding(10.dp), color = Teal, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else {
+                OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Alasan") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            }
             Text("Foto pendukung dokumen (opsional, maks. 2 MB)", color = Ink, style = MaterialTheme.typography.labelLarge)
             Text(photoLabel, color = Muted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2160,9 +2418,16 @@ private fun UnifiedRequestDialog(
             }
         } },
         confirmButton = {
+            val cutiOk = !isCuti || (subReason.key != "lainnya" || otherReason.trim().length >= 3)
+            val reasonOk = if (isCuti) cutiOk else reason.isNotBlank()
             TextButton(
-                enabled = reason.isNotBlank() && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
-                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut) startDate else endDate, reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
+                enabled = reasonOk && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
+                onClick = {
+                    val finalReason = if (isCuti) (if (subReason.key == "lainnya") otherReason.trim() else subReason.label) else reason.trim()
+                    onSubmit(category, startDate, if (isEarlyOut || isTempOut) startDate else endDate, finalReason,
+                        if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo,
+                        if (isCuti) subReason.key else null, if (isCuti && subReason.key == "lainnya") otherReason.trim() else null)
+                }
             ) { Text("Kirim") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
@@ -2177,4 +2442,149 @@ private fun AttendanceTime(label: String, value: String, modifier: Modifier = Mo
             Text(value, color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
     }
+}
+
+@Composable
+private fun LockedScreen(
+    emp: Employee, biometricEnabled: Boolean, contact: String, busy: Boolean, forgotFlow: Boolean,
+    onUnlockPassword: (String, (String?) -> Unit) -> Unit,
+    onUnlockBiometric: ((String?) -> Unit) -> Unit,
+    onReauthGoogle: () -> Unit,
+    onSubmitForgot: (String, (String?) -> Unit) -> Unit,
+    onLogout: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var pw by remember { mutableStateOf("") }
+    var showPw by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var biometricTried by remember { mutableStateOf(false) }
+    var showForgot by remember { mutableStateOf(forgotFlow) }
+    var fp1 by remember { mutableStateOf("") }
+    var fp2 by remember { mutableStateOf("") }
+
+    // Permintaan sidik jari menjadi metode buka default: begitu halaman kunci
+    // muncul dan sidik jari aktif + perangkat mampu, prompt biometrik langsung
+    // diminta. Tombol Batal/masukkan password tetap tersedia sebagai jalur kedua.
+    LaunchedEffect(biometricEnabled, showForgot) {
+        if (biometricEnabled && !showForgot && !biometricTried && UnlockStore.token(ctx) != null && BiometricSupport.enrolled(ctx)) {
+            biometricTried = true
+            onUnlockBiometric { err -> if (err != null) error = err }
+        }
+    }
+
+    PageShell {
+        BrandHeader()
+        Spacer(Modifier.height(6.dp))
+        Text("Selamat datang kembali.", color = Navy, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+        Text("Aplikasi terkunci untuk melindungi akun Anda. Masukkan password atau gunakan sidik jari yang telah diaktifkan.", color = Muted, style = MaterialTheme.typography.bodyLarge)
+        if (!showForgot) {
+            Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("MASUKKAN PASSWORD", color = Teal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = pw, onValueChange = { pw = it }, label = { Text("Password") },
+                        visualTransformation = if (showPw) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        trailingIcon = { TextButton(onClick = { showPw = !showPw }) { Text(if (showPw) "Sembunyikan" else "Lihat") } },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    error?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318), style = MaterialTheme.typography.bodySmall) }
+                    Button(onClick = {
+                        if (pw.isBlank()) { error = "Masukkan password terlebih dahulu."; return@Button }
+                        onUnlockPassword(pw) { err -> error = err }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp)) {
+                        Text(if (busy) "Memeriksa..." else "Buka Aplikasi", fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { pw = ""; error = null }, modifier = Modifier.weight(1f)) { Text("Batal") }
+                        if (biometricEnabled) OutlinedButton(onClick = { onUnlockBiometric { err -> if (err != null) error = err } }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Sidik jari") }
+                    }
+                    HorizontalDivider()
+                    Text("Lupa password? Identitas diverifikasi ulang melalui akun Google terdaftar (${emp.email}) sebelum password baru disimpan di server perusahaan.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { error = null; onReauthGoogle() }, enabled = !busy) { Text("Lupa password — verifikasi dengan Google") }
+                    Text("Jika tidak dapat mengakses akun Google, hubungi HR: $contact", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onLogout) { Text("Keluar dari akun") }
+                }
+            }
+        } else {
+            Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("ATUR PASSWORD BARU", color = Teal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text("Akun Google ${emp.email} terverifikasi. Password baru disimpan di server; saat berganti HP cukup login Google + password ini.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = fp1, onValueChange = { fp1 = it }, label = { Text("Password baru") },
+                        visualTransformation = if (showPw) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        trailingIcon = { TextButton(onClick = { showPw = !showPw }) { Text(if (showPw) "Sembunyikan" else "Lihat") } },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = fp2, onValueChange = { fp2 = it }, label = { Text("Ulangi password baru") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    error?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318), style = MaterialTheme.typography.bodySmall) }
+                    Button(onClick = {
+                        when {
+                            fp1 != fp2 -> error = "Kedua password tidak sama."
+                            !PasswordPolicy.valid(fp1, emp.email) -> error = "Password minimal 8 karakter, maksimal 64, dan tidak sama dengan email."
+                            else -> onSubmitForgot(fp1) { err -> error = err }
+                        }
+                    }, enabled = !busy && fp1.isNotBlank() && fp2.isNotBlank(), modifier = Modifier.fillMaxWidth().height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp)) {
+                        Text(if (busy) "Menyimpan..." else "Simpan & Buka Aplikasi", fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { showForgot = false; fp1 = ""; fp2 = ""; error = null }) { Text("Batal") }
+                }
+            }
+        }
+    }
+}
+
+/** Dialog Buat/Ubah password. Kolom email terisi otomatis dari akun Google. */
+@Composable
+private fun PasswordDialog(
+    mode: String, // "buat" | "ubah"
+    email: String,
+    busy: Boolean,
+    message: String?,
+    onSubmit: (current: String, newPw: String, onDone: (String?) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var current by remember { mutableStateOf("") }
+    var newPw by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var showPw by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(if (mode == "buat") "Buat Password" else "Ubah Password", color = Navy, fontWeight = FontWeight.Bold) },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text("Password disimpan di server perusahaan (terenkripsi). Jika berganti HP, cukup masuk dengan akun Google dan password ini.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(value = email, onValueChange = {}, readOnly = true, enabled = false,
+                label = { Text("Email (akun Google Anda)") }, supportingText = { Text("Sesuai akun Google yang digunakan masuk.") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            if (mode == "ubah") OutlinedTextField(
+                value = current, onValueChange = { current = it }, label = { Text("Password saat ini") },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(
+                value = newPw, onValueChange = { newPw = it }, label = { Text(if (mode == "buat") "Password baru" else "Password baru (beda dari sebelumnya)") },
+                visualTransformation = if (showPw) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                trailingIcon = { TextButton({ showPw = !showPw }) { Text(if (showPw) "Sembunyikan" else "Lihat") } },
+                supportingText = { Text("8–64 karakter, tidak sama dengan email.") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(
+                value = confirm, onValueChange = { confirm = it }, label = { Text("Ulangi password baru") },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            error?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318), style = MaterialTheme.typography.bodySmall) }
+            message?.let { Text(it, color = Teal, style = MaterialTheme.typography.bodySmall) }
+        } },
+        confirmButton = { TextButton(onClick = {
+            when {
+                newPw != confirm -> error = "Kedua password baru tidak sama."
+                !PasswordPolicy.valid(newPw, email) -> error = "Password 8–64 karakter dan tidak sama dengan email."
+                mode == "ubah" && current.isBlank() -> error = "Password saat ini wajib diisi."
+                else -> onSubmit(current, newPw) { err -> if (err == null) onDismiss() else error = err }
+            }
+        }, enabled = !busy && newPw.isNotBlank() && newPw == confirm) { Text(if (busy) "Menyimpan..." else "Simpan") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
+    )
 }

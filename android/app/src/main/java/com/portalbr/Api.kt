@@ -19,6 +19,13 @@ object Api {
         private set
     @Volatile var lastError: String? = null
         private set
+    // RD-09: status konfigurasi timeout lewat refleksi internal SDK. Bila SDK
+    // mengubah internalnya, kegagalan TIDAK ditelan diam-diam: keadaannya dapat
+    // dilihat di tab Pengaturan > Diagnostik, dan timeout bawaan SDK tetap bekerja.
+    @Volatile var timeoutConfigured: Boolean = false
+        private set
+    @Volatile var timeoutError: String? = null
+        private set
     val client: Client get() = c ?: error("Api belum diinisialisasi")
     val account get() = Account(client)
 
@@ -26,12 +33,18 @@ object Api {
         if (c != null) return
         val cl = Client(ctx.applicationContext).setEndpoint(ENDPOINT).setProject(PROJECT)
         try { // batas waktu bawaan SDK (10 detik) terlalu pendek untuk kirim foto
-            Client::class.java.getDeclaredField("http").apply {
-                isAccessible = true
-                set(cl, (get(cl) as okhttp3.OkHttpClient).newBuilder()
-                    .readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build())
-            }
-        } catch (_: Exception) { }
+            val field = Client::class.java.getDeclaredField("http")
+            field.isAccessible = true
+            val http = field.get(cl) as? okhttp3.OkHttpClient
+                ?: throw IllegalStateException("Field 'http' bukan OkHttpClient — periksa versi SDK Appwrite")
+            field.set(cl, http.newBuilder()
+                .readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build())
+            timeoutConfigured = true
+            timeoutError = null
+        } catch (e: Exception) {
+            timeoutConfigured = false
+            timeoutError = "${e.javaClass.simpleName}: ${e.message ?: ""}".take(120)
+        }
         c = cl
     }
 

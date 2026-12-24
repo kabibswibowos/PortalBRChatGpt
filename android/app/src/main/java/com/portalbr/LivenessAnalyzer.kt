@@ -11,6 +11,7 @@ import kotlin.math.abs
 
 class CaptureResult(
     val photo: Bitmap,
+    val faceCrop: Bitmap?,   // potongan wajah untuk verifikasi ulang di server (KR-01)
     val embeddings: List<FloatArray>,
     val spoofScore: Float,
     val startSimilarity: Float,
@@ -43,6 +44,7 @@ class LivenessAnalyzer(
     @Volatile private var finished = false
     private var startEmb: FloatArray? = null
     private var firstPhoto: Bitmap? = null
+    private var firstCrop: Bitmap? = null
     private var lastSampleAt = 0L
     private val embs = mutableListOf<FloatArray>()
     private val spoofs = mutableListOf<Float>()
@@ -153,7 +155,12 @@ class LivenessAnalyzer(
             val spoof = engine.spoofScore(crop)
             val embedding = engine.embed(crop)
             val retained = firstPhoto == null
-            if (retained) firstPhoto = bmp
+            if (retained) {
+                firstPhoto = bmp
+                // Potongan wajah sampel pertama dipertahankan untuk dikirim ke
+                // server agar server dapat memverifikasi ulang embedding (KR-01).
+                firstCrop = crop
+            }
             spoofs += spoof
             embs += embedding
             lumaSum += luma
@@ -161,6 +168,7 @@ class LivenessAnalyzer(
                 finished = true
                 onDone(CaptureResult(
                     photo = firstPhoto!!,
+                    faceCrop = firstCrop,
                     embeddings = embs.toList(),
                     spoofScore = spoofs.average().toFloat(),
                     startSimilarity = FaceEngine.cosine(startEmb!!, embs[0]),
@@ -169,7 +177,7 @@ class LivenessAnalyzer(
             }
             return retained
         } finally {
-            if (!crop.isRecycled) crop.recycle()
+            if (!keepBmp && !crop.isRecycled) crop.recycle()
         }
     }
 
