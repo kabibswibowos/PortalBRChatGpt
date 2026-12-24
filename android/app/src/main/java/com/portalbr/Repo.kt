@@ -63,7 +63,7 @@ object Repo {
     }
 
     private fun jsonMap(o: JSONObject): Map<String, Any?> = jsonToAny(o) as? Map<String, Any?> ?: emptyMap()
-    suspend fun holidays(year: Int): List<Map<String, Any?>> {
+    suspend fun holidays(year: Int): List> {
         val arr = Api.call("libur", JSONObject()).optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
@@ -75,7 +75,7 @@ object Repo {
         }
     }
 
-    suspend fun notifications(): List<Map<String, Any?>> {
+    suspend fun notifications(): List> {
         val arr = Api.call("pemberitahuan").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
@@ -88,12 +88,12 @@ object Repo {
         Api.call("ajukan_koreksi_absen", JSONObject().put("date", date).put("type", type)
             .put("requestedTime", requestedTime).put("reason", reason))
 
-    suspend fun attendanceCorrections(): List<Map<String, Any?>> {
+    suspend fun attendanceCorrections(): List> {
         val arr = Api.call("riwayat_koreksi_absen").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
-    suspend fun warningLetters(): List<Map<String, Any?>> {
+    suspend fun warningLetters(): List> {
         val arr = Api.call("surat_peringatan_saya").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
@@ -121,7 +121,6 @@ object Repo {
         return Employee.from(Doc(uid, jsonMap(p)))
     }
 
-
     suspend fun respondToInterview(response: String) {
         require(response == "attending" || response == "cannot_attend")
         Api.call("konfirmasi", JSONObject().put("jawaban", response))
@@ -132,11 +131,17 @@ object Repo {
         Api.call("daftar", payload)
     }
 
+    suspend fun cancelRegistration(reason: String? = null) {
+        val body = JSONObject().put(
+            "reason",
+            (reason?.trim().orEmpty()).ifBlank { "Dibatalkan oleh pelamar selama masa tunggu HR." }
+        )
+        Api.call("batalkan_pendaftaran", body)
+    }
+
     /** Foto master diunggah dahulu, lalu embedding disimpan oleh Function Appwrite. */
     suspend fun registerFace(uid: String, embedding: List<Float>, masterPhoto: String, spoofScore: Double) {
         require(embedding.size == Employee.DIM * 3) { "Templat wajah tidak lengkap." }
-        // Endpoint `wajah` memang menerima storage path, lalu server menghitung
-        // fileId deterministik dari path tersebut (lihat main.py: fid(path)).
         val masterStoragePath = "master/${uid}_${UUID.randomUUID()}.jpg"
         val uploaded = Api.call("unggah", JSONObject().put("path", masterStoragePath).put("fileBase64", masterPhoto))
         val fileId = uploaded.optString("fileId")
@@ -220,8 +225,7 @@ object Repo {
         return if (o.optBoolean("isMandiri")) "hr_pending" else "coord_pending"
     }
 
-
-    suspend fun mandorOvertimes(): List<Map<String, Any?>> {
+    suspend fun mandorOvertimes(): List> {
         val arr = Api.call("list_lembur_koordinator").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
