@@ -122,9 +122,14 @@ object Repo {
     }
 
 
-    suspend fun respondToInterview(response: String) {
+    /** Membatalkan pendaftaran berstatus menunggu; data diri dan foto KTP dihapus di server. */
+    suspend fun cancelRegistration() {
+        Api.call("batal_daftar")
+    }
+
+    suspend fun respondToInterview(response: String, reason: String = "") {
         require(response == "attending" || response == "cannot_attend")
-        Api.call("konfirmasi", JSONObject().put("jawaban", response))
+        Api.call("konfirmasi", JSONObject().put("jawaban", response).put("alasan", reason))
     }
 
     suspend fun createEmployee(uid: String, data: Map<String, Any?>) {

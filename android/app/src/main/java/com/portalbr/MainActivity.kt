@@ -506,14 +506,26 @@ private fun AppRoot(activity: Activity) {
             Screen.Register -> RegisterForm(draft, { draft = it }, ktpImage, ktpBusy, ktpWarnings, ktpRaw, { b -> onKtpPicked(b) },
                 onSubmit = { submitRegistration() }, onLogout = { signOut() })
             is Screen.Pending -> PendingScreen(contact = office.hrContact, busy = busy,
-                onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
+                onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() },
+                onCancel = { scope.launch {
+                    busy = true
+                    try { Repo.cancelRegistration(); notice = "Pendaftaran dibatalkan. Data diri dan foto KTP telah dihapus." }
+                    catch (e: Exception) { notice = "Gagal membatalkan: ${e.message}" }
+                    finally { refresh(); busy = false }
+                } })
             is Screen.Invited -> if (showFaceConsent) AgreementScreen(office.hrContact,
                 onAccept = { confirmFaceConsent() }, onBack = { showFaceConsent = false })
             else InvitationScreen(s.emp, office.hrContact, busy,
                 onEnroll = { showFaceConsent = true },
-                onRespond = { response -> scope.launch {
+                onCancel = { scope.launch {
                     busy = true
-                    try { Repo.respondToInterview(response); refresh(); notice = if (response == "attending") "Konfirmasi hadir berhasil dikirim kepada HR." else "Konfirmasi tidak dapat hadir berhasil dikirim. HR dapat menjadwalkan ulang." }
+                    try { Repo.cancelRegistration(); notice = "Pendaftaran dibatalkan. Data diri dan foto KTP telah dihapus." }
+                    catch (e: Exception) { notice = "Gagal membatalkan: ${e.message}" }
+                    finally { refresh(); busy = false }
+                } },
+                onRespond = { response, reason -> scope.launch {
+                    busy = true
+                    try { Repo.respondToInterview(response, reason); refresh(); notice = if (response == "attending") "Konfirmasi hadir berhasil dikirim kepada HR." else "Konfirmasi tidak dapat hadir berhasil dikirim. HR dapat menjadwalkan ulang." }
                     catch (e: Exception) { notice = "Gagal mengirim konfirmasi: ${e.message}" }
                     finally { busy = false }
                 } },
@@ -655,14 +667,41 @@ private fun LoginScreen(busy: Boolean, onLogin: () -> Unit) {
 }
 
 @Composable
-private fun PendingScreen(contact: String, busy: Boolean, onRefresh: () -> Unit, onLogout: () -> Unit) {
+private fun PendingScreen(contact: String, busy: Boolean, onRefresh: () -> Unit, onLogout: () -> Unit, onCancel: () -> Unit) {
+    var confirmCancel by remember { mutableStateOf(false) }
+    if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false },
+        title = { Text("Batalkan pendaftaran?") },
+        text = { Text("Data diri dan foto KTP Anda akan dihapus. Untuk melamar lagi, Anda harus mengisi formulir dari awal.") },
+        confirmButton = { TextButton({ confirmCancel = false; onCancel() }) { Text("Ya, batalkan") } },
+        dismissButton = { TextButton({ confirmCancel = false }) { Text("Tidak") } })
     CandidateStatusPage("MENUNGGU", "Pendaftaran diterima", "Data diri dan foto KTP sudah dikirim untuk diperiksa HR. Pada tahap ini belum diambil foto wajah atau data biometrik.", contact, busy, onRefresh, onLogout) {
         Text("HR akan menghubungi Anda jika mengundang interview. Periksa status kembali nanti; aplikasi juga memperbarui status otomatis saat tetap terbuka.", color = Muted)
+        OutlinedButton(onClick = { confirmCancel = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text("Batal", color = androidx.compose.ui.graphics.Color(0xFFB42318))
+        }
     }
 }
 
 @Composable
-private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEnroll: () -> Unit, onRespond: (String) -> Unit, onRefresh: () -> Unit, onLogout: () -> Unit) {
+private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEnroll: () -> Unit, onRespond: (String, String) -> Unit, onCancel: () -> Unit, onRefresh: () -> Unit, onLogout: () -> Unit) {
+    var showDecline by remember { mutableStateOf(false) }
+    var reason by remember { mutableStateOf("") }
+    if (showDecline) AlertDialog(onDismissRequest = { showDecline = false },
+        title = { Text("Tidak dapat hadir") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Tulis alasan Anda untuk dibaca HR, misalnya ada keadaan darurat.")
+                OutlinedTextField(value = reason, onValueChange = { reason = it.take(500) }, label = { Text("Alasan") },
+                    minLines = 3, modifier = Modifier.fillMaxWidth())
+                Button(onClick = { showDecline = false; onRespond("cannot_attend", reason.trim()) },
+                    enabled = reason.trim().length >= 5, modifier = Modifier.fillMaxWidth()) { Text("Minta jadwal ulang") }
+                OutlinedButton(onClick = { showDecline = false; onCancel() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Batalkan pendaftaran", color = androidx.compose.ui.graphics.Color(0xFFB42318))
+                }
+                Text("Membatalkan akan menghapus data diri dan foto KTP Anda.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton({ showDecline = false }) { Text("Kembali") } })
     val until = emp.faceEnrollmentUntil?.toDate()?.time ?: 0L
     val gateOpen = until > System.currentTimeMillis()
     CandidateStatusPage("UNDANGAN INTERVIEW", "Anda diundang", "${invitationLabel(emp)}\n\nPersiapkan diri dan hadir sesuai jadwal yang diberikan HR.", contact, busy, onRefresh, onLogout) {
@@ -673,8 +712,8 @@ private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEn
             else -> {
                 Text("Mohon konfirmasi kehadiran Anda agar HR dapat membuka pendaftaran wajah saat jadwal interview.", color = Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onRespond("attending") }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Saya akan hadir") }
-                    OutlinedButton(onClick = { onRespond("cannot_attend") }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Tidak dapat hadir") }
+                    Button(onClick = { onRespond("attending", "") }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Saya akan hadir") }
+                    OutlinedButton(onClick = { showDecline = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Tidak dapat hadir") }
                 }
             }
         }

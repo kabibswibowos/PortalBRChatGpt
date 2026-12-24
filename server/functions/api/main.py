@@ -514,11 +514,29 @@ def main(context):
                     'keterangan': v.get('keterangan') or '', 'status': v.get('status') or 'issued',
                     'retractionReason': v.get('retractionReason') or ''})
             return res.json({'rows': out})
+        if aksi == 'batal_daftar':
+            r = row.get('data', row) if row else {}
+            if r.get('status') not in ('pending', 'invited'):
+                return res.json({'error': 'Pendaftaran tidak dapat dibatalkan pada tahap ini. Periksa status terbaru.'}, 409)
+            if r.get('ktpPhoto'):
+                try: Storage(c).delete_file('berkas', r['ktpPhoto'])
+                except AppwriteException as e:
+                    if e.code != 404: raise
+            db.delete_row('belgindo', 'karyawan', uid)
+            try: db.delete_row('belgindo', 'dok', 'i' + hashlib.sha1(uid.encode()).hexdigest()[:31])
+            except AppwriteException as e:
+                if e.code != 404: context.error('Gagal menghapus alasan interview: ' + str(e)[:160])
+            return res.json({'status': 'cancelled'})
         if d.get('aksi') == 'konfirmasi':
             r = row.get('data', row) if row else {}
             jawab = d.get('jawaban')
             if r.get('status') != 'invited' or jawab not in ('attending', 'cannot_attend'):
                 return res.json({'error': 'Tidak ada undangan interview yang bisa dijawab'}, 400)
+            if jawab == 'cannot_attend':
+                alasan = str(d.get('alasan') or '').strip()
+                if not 5 <= len(alasan) <= 500:
+                    return res.json({'error': 'Alasan tidak dapat hadir wajib diisi (5-500 karakter).'}, 400)
+                dok_put(db, 'i' + hashlib.sha1(uid.encode()).hexdigest()[:31], {'reason': alasan})
             db.update_row('belgindo', 'karyawan', uid, {'interviewResponse': jawab})
             return res.json({'interviewResponse': jawab})
         if d.get('aksi') in ('unggah', 'wajah', 'bersihkan', 'fotoSaya'):
