@@ -91,6 +91,7 @@ class LivenessAnalyzer(
         }
         val f = faces[0]
         val crop = engine.crop(bmp, f.boundingBox, 0.2f)
+        var retained = false
         try {
             val luma = engine.luma(crop)
             val ratio = f.boundingBox.width().toFloat() / bmp.width
@@ -154,7 +155,7 @@ class LivenessAnalyzer(
             onMessage("Mengambil gambar wajah ${embs.size + 1}/$samplesNeeded...")
             val spoof = engine.spoofScore(crop)
             val embedding = engine.embed(crop)
-            val retained = firstPhoto == null
+            retained = firstPhoto == null
             if (retained) {
                 firstPhoto = bmp
                 // Potongan wajah sampel pertama dipertahankan untuk dikirim ke
@@ -177,7 +178,7 @@ class LivenessAnalyzer(
             }
             return retained
         } finally {
-            if (!keepBmp && !crop.isRecycled) crop.recycle()
+            if (!retained && !crop.isRecycled) crop.recycle()
         }
     }
 
