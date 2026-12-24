@@ -1925,7 +1925,7 @@ private fun HomeScreen(
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
     if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo, subReason, otherReason -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo, subReason, otherReason) })
     passwordDialogMode?.let { mode ->
-        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy,
+        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy, message = null,
             onSubmit = { current, newPw, onDone -> scope.launch {
                 securityBusy = true
                 try {
