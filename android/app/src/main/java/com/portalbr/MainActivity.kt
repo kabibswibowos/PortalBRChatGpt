@@ -169,6 +169,7 @@ private fun AppRoot(activity: Activity) {
     var office by remember { mutableStateOf(OfficeConfig()) }
     var capture by remember { mutableStateOf<Mode?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var authInProgress by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var floatingNotice by remember { mutableStateOf<String?>(null) }
@@ -231,7 +232,9 @@ private fun AppRoot(activity: Activity) {
     }
 
     suspend fun refresh() {
-        if (refreshing) return
+        // Callback OAuth membuka kembali Activity. Jangan menjalankan pemeriksaan
+        // sesi paralel sebelum alur Google Sign-In selesai memulihkan cookie sesi.
+        if (refreshing || authInProgress) return
         refreshing = true
         try {
             val u = Repo.loadUser()
@@ -265,7 +268,9 @@ private fun AppRoot(activity: Activity) {
         }
     }
     LaunchedEffect(Unit) { refresh() }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { refresh() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (!authInProgress) scope.launch { refresh() }
+    }
     LaunchedEffect(screen) {
         if (screen is Screen.Pending || screen is Screen.Invited || screen is Screen.FaceReady || screen is Screen.Rejected) {
             while (true) {
@@ -295,12 +300,20 @@ private fun AppRoot(activity: Activity) {
     }
 
     fun googleSignIn() = scope.launch {
+        if (authInProgress) return@launch
         busy = true
+        authInProgress = true
         try {
             Repo.googleSignIn(activity as androidx.activity.ComponentActivity)
+            authInProgress = false
             refresh()
-        } catch (e: Exception) { notice = "Login Google gagal: ${e.message}" }
-        busy = false
+        } catch (e: Exception) {
+            authInProgress = false
+            notice = "Login Google gagal: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            authInProgress = false
+            busy = false
+        }
     }
 
     // ---------- Gerbang password & sidik jari ----------

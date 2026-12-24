@@ -12,7 +12,7 @@ android {
         applicationId = "com.portalbr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
+        versionCode = 41
         versionName = "1.4.29"
         fun buildConfigString(name: String): String {
             val value = System.getenv(name).orEmpty()
