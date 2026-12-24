@@ -192,6 +192,71 @@ def audit_rows_for_user(db, uid, limit=100):
         if e.code == 404: return []
         raise
 
+
+def _angka(v, default=0.0):
+    try:
+        n = float(v)
+        return n if math.isfinite(n) and n >= 0 else default
+    except (TypeError, ValueError):
+        return default
+
+def _leave_days(start, end, work_days):
+    """Hitung hari kerja berdasarkan jadwal karyawan; default Senin-Sabtu."""
+    a, b = valid_tanggal(start), valid_tanggal(end)
+    if b < a: return 0
+    allowed = set(work_days) if isinstance(work_days, list) and work_days else {1, 2, 3, 4, 5, 6}
+    total, day = 0, a
+    while day <= b:
+        if day.isoweekday() in allowed: total += 1
+        day += timedelta(days=1)
+    return total
+
+def leave_summary(db, uid, employee, year):
+    """Saldo cuti hanya memakai hak/penyesuaian yang eksplisit di profil HR.
+    Tidak mengarang hak cuti jika HR belum mengisinya.
+    """
+    entitlement_map = lj(employee.get('leaveEntitlementByYear'), {})
+    carry_map = lj(employee.get('leaveCarryInByYear'), {})
+    adjustment_map = lj(employee.get('leaveAdjustmentByYear'), {})
+    entitlement = _angka(entitlement_map.get(str(year), employee.get('annualLeaveEntitlement', employee.get('leaveEntitlement', 0))))
+    carry_default = employee.get('leaveCarryIn', 0) if year == waktu_wib().year else 0
+    carry = _angka(carry_map.get(str(year), carry_default))
+    try:
+        adjustment = float(adjustment_map.get(str(year), 0))
+        if not math.isfinite(adjustment): adjustment = 0.0
+    except (TypeError, ValueError): adjustment = 0.0
+    rows = audit_rows_for_user(db, uid, 500)
+    requests = [a for a in rows if a.get('action') == 'ajukan_izin']
+    reviews = Reviews(db, 'absence_reviews').load([a.get('$id') for a in requests])
+    history, used = [], 0
+    work_days = lj(employee.get('workDays'), [])
+    for a in requests:
+        meta = lj(a.get('meta') or a.get('toValue'), {})
+        category = str(meta.get('category') or '').strip().lower()
+        if category not in ('cuti', 'leave', 'annual leave', 'cuti tahunan'):
+            continue
+        start = str(meta.get('startDate') or meta.get('date') or '')
+        end = str(meta.get('endDate') or start)
+        if not start.startswith(f'{year:04d}-') and not end.startswith(f'{year:04d}-'):
+            continue
+        status = reviews.get(a.get('$id'), {}).get('status', 'pending')
+        if status == 'approved':
+            # Hanya hitung bagian tanggal yang berada di tahun terpilih.
+            year_start, year_end = f'{year:04d}-01-01', f'{year:04d}-12-31'
+            counted_start, counted_end = max(start, year_start), min(end, year_end)
+            days = _leave_days(counted_start, counted_end, work_days) if counted_start <= counted_end else 0
+        else: days = 0
+        used += days
+        history.append({'id': a.get('$id') or '', 'startDate': start, 'endDate': end,
+            'reason': str(meta.get('reason') or ''), 'status': status, 'days': days,
+            'submittedAt': a.get('at') or ''})
+    history.sort(key=lambda x: x.get('startDate') or '', reverse=True)
+    total = entitlement + carry + adjustment
+    return {'year': year, 'entitlement': entitlement, 'carryIn': carry,
+        'adjustment': adjustment, 'used': used, 'balance': total - used,
+        'configured': bool(entitlement_map.get(str(year)) is not None or employee.get('annualLeaveEntitlement') is not None or employee.get('leaveEntitlement') is not None),
+        'history': history}
+
 def action_izin(db, uid, employee, d, terlambat=False):
     if employee.get('status') != 'active':
         raise ValueError('Akun karyawan belum aktif.')
@@ -310,6 +375,41 @@ def terapkan_koreksi_absen(db, uid, rows):
         out.append(x)
     return out
 
+def help_conversations(db):
+    index = dok_get(db, 'help_index', {'conversationIds': []})
+    ids = index.get('conversationIds') if isinstance(index, dict) else []
+    out = []
+    for cid in ids if isinstance(ids, list) else []:
+        if not isinstance(cid, str) or not cid.startswith('hc'):
+            continue
+        value = dok_get(db, cid, {})
+        if value:
+            value['_id'] = cid
+            out.append(value)
+    return out
+
+def help_messages_for(db, conversation):
+    ids = conversation.get('messageIds') if isinstance(conversation, dict) else []
+    out = []
+    for mid in ids if isinstance(ids, list) else []:
+        if not isinstance(mid, str) or not mid.startswith('hm'):
+            continue
+        value = dok_get(db, mid, {})
+        if value:
+            value['_id'] = mid
+            out.append(value)
+    out.sort(key=lambda x: x.get('createdAt') or '')
+    return out
+
+def help_is_hr(c, db, uid):
+    try:
+        user = Users(c).get(uid).to_dict()
+    except Exception:
+        return False
+    email = str(user.get('email') or '').strip().lower()
+    allowed = str(kantor(db).get('hrContact') or '').strip().lower()
+    return bool(email and allowed and email == allowed)
+
 def main(context):
     req, res = context.req, context.res
     uid = req.headers.get('x-appwrite-user-id')   # diisi server Appwrite
@@ -354,8 +454,139 @@ def main(context):
             if e.code != 404: raise
             row = None
 
+        # Pusat Bantuan: percakapan dan pesan disimpan sebagai dokumen append-only di tabel dok.
+        if aksi == 'help_create':
+            emp = rowdata(row) if row else {}
+            if not emp or emp.get('status') != 'active':
+                return res.json({'error': 'Hanya karyawan aktif yang dapat menghubungi HR.'}, 403)
+            category = str(d.get('category') or 'Lainnya').strip()[:40]
+            subject = str(d.get('subject') or '').strip()
+            body = str(d.get('message') or '').strip()
+            if not subject or not body: raise ValueError('Subjek dan isi pesan wajib diisi.')
+            if len(subject) > 120 or len(body) > 4000: raise ValueError('Subjek maksimal 120 dan pesan maksimal 4.000 karakter.')
+            now = waktu_wib().isoformat(timespec='seconds')
+            cid = 'hc' + uuid.uuid4().hex[:30]
+            mid = 'hm' + uuid.uuid4().hex[:30]
+            conv = {'uid': uid, 'employeeName': str(emp.get('name') or 'Karyawan')[:128],
+                    'position': str(emp.get('position') or '')[:128], 'division': str(emp.get('division') or emp.get('workArea') or '')[:128],
+                    'category': category, 'subject': subject, 'status': 'new', 'createdAt': now,
+                    'updatedAt': now, 'lastMessageAt': now, 'lastSender': 'employee',
+                    'unreadForHr': True, 'unreadForEmployee': False, 'messageCount': 1, 'messageIds': [mid]}
+            dok_put(db, cid, conv)
+            dok_put(db, mid, {'conversationId': cid, 'senderUid': uid, 'senderRole': 'employee',
+                              'senderName': conv['employeeName'], 'message': body, 'createdAt': now})
+            index = dok_get(db, 'help_index', {'conversationIds': []})
+            ids = index.get('conversationIds') if isinstance(index, dict) else []
+            if not isinstance(ids, list): ids = []
+            ids.append(cid)
+            dok_put(db, 'help_index', {'conversationIds': ids[-5000:]})
+            audit_create(db, uid, emp, 'help_conversation_created', {'conversationId': cid, 'category': category, 'subject': subject})
+            return res.json({'conversation': dict(conv, _id=cid)})
+
+        if aksi == 'help_my_conversations':
+            rows = [x for x in help_conversations(db) if x.get('uid') == uid]
+            rows.sort(key=lambda x: x.get('lastMessageAt') or '', reverse=True)
+            return res.json({'rows': rows[:200]})
+
+        if aksi == 'help_my_messages':
+            cid = str(d.get('conversationId') or '')
+            conv = dok_get(db, cid, {}) if cid.startswith('hc') else {}
+            if not conv or conv.get('uid') != uid: return res.json({'error': 'Percakapan tidak ditemukan.'}, 404)
+            rows = help_messages_for(db, conv)
+            conv['unreadForEmployee'] = False
+            dok_put(db, cid, conv)
+            return res.json({'rows': rows})
+
+        if aksi == 'help_my_reply':
+            cid = str(d.get('conversationId') or '')
+            conv = dok_get(db, cid, {}) if cid.startswith('hc') else {}
+            body = str(d.get('message') or '').strip()
+            if not conv or conv.get('uid') != uid: return res.json({'error': 'Percakapan tidak ditemukan.'}, 404)
+            if not body: raise ValueError('Isi pesan wajib diisi.')
+            if len(body) > 4000: raise ValueError('Pesan maksimal 4.000 karakter.')
+            if conv.get('status') == 'closed': return res.json({'error': 'Percakapan sudah ditutup.'}, 409)
+            now = waktu_wib().isoformat(timespec='seconds')
+            mid = 'hm' + uuid.uuid4().hex[:30]
+            dok_put(db, mid, {'conversationId': cid, 'senderUid': uid,
+                'senderRole': 'employee', 'senderName': conv.get('employeeName') or 'Karyawan', 'message': body, 'createdAt': now})
+            conv.setdefault('messageIds', []).append(mid)
+            conv.update(updatedAt=now, lastMessageAt=now, lastSender='employee', unreadForHr=True,
+                        unreadForEmployee=False, messageCount=int(conv.get('messageCount') or 0) + 1,
+                        status='waiting_hr' if conv.get('status') != 'new' else 'new')
+            dok_put(db, cid, conv)
+            audit_create(db, uid, rowdata(row) if row else {}, 'help_employee_reply', {'conversationId': cid})
+            return res.json({'ok': True})
+
+        if aksi.startswith('hr_help_'):
+            if not help_is_hr(c, db, uid): return res.json({'error': 'Akses khusus HR.'}, 403)
+            if aksi == 'hr_help_list':
+                rows = help_conversations(db)
+                rows.sort(key=lambda x: x.get('lastMessageAt') or '', reverse=True)
+                return res.json({'rows': rows[:500]})
+            cid = str(d.get('conversationId') or '')
+            conv = dok_get(db, cid, {}) if cid.startswith('hc') else {}
+            if not conv: return res.json({'error': 'Percakapan tidak ditemukan.'}, 404)
+            if aksi == 'hr_help_messages':
+                rows = help_messages_for(db, conv)
+                conv['unreadForHr'] = False
+                dok_put(db, cid, conv)
+                return res.json({'rows': rows, 'conversation': conv})
+            if aksi == 'hr_help_reply':
+                body = str(d.get('message') or '').strip()
+                if not body: raise ValueError('Isi balasan wajib diisi.')
+                if len(body) > 4000: raise ValueError('Balasan maksimal 4.000 karakter.')
+                if conv.get('status') == 'closed': return res.json({'error': 'Percakapan sudah ditutup.'}, 409)
+                now = waktu_wib().isoformat(timespec='seconds')
+                try:
+                    hr_user = Users(c).get(uid).to_dict()
+                    hr_name = str(hr_user.get('name') or hr_user.get('email') or 'HR')[:128]
+                except Exception: hr_name = 'HR'
+                mid = 'hm' + uuid.uuid4().hex[:30]
+                dok_put(db, mid, {'conversationId': cid, 'senderUid': uid,
+                    'senderRole': 'hr', 'senderName': hr_name, 'message': body, 'createdAt': now})
+                conv.setdefault('messageIds', []).append(mid)
+                conv.update(updatedAt=now, lastMessageAt=now, lastSender='hr', unreadForEmployee=True,
+                            unreadForHr=False, messageCount=int(conv.get('messageCount') or 0) + 1,
+                            status='waiting_employee')
+                dok_put(db, cid, conv)
+                audit_create(db, uid, {'name': hr_name}, 'help_hr_reply', {'conversationId': cid})
+                return res.json({'ok': True})
+            if aksi == 'hr_help_status':
+                status = str(d.get('status') or '')
+                if status not in ('new', 'processing', 'waiting_employee', 'waiting_hr', 'closed'):
+                    raise ValueError('Status percakapan tidak valid.')
+                conv.update(status=status, updatedAt=waktu_wib().isoformat(timespec='seconds'))
+                dok_put(db, cid, conv)
+                audit_create(db, uid, {'name': 'HR'}, 'help_status_changed', {'conversationId': cid, 'status': status})
+                return res.json({'ok': True})
+
+        # Riwayat siklus kepegawaian hanya menampilkan audit milik akun yang sedang login.
+        if aksi == 'riwayat_kepegawaian':
+            rows = audit_rows_for_user(db, uid, 250)
+            out = []
+            for audit in rows:
+                if audit.get('action') != 'employee_lifecycle_change':
+                    continue
+                meta = lj(audit.get('meta'), {})
+                out.append({
+                    'from': audit.get('fromValue') or '', 'to': audit.get('toValue') or '',
+                    'at': audit.get('at') or '', 'actor': audit.get('actorName') or audit.get('actor') or '',
+                    'reason': meta.get('reason') or '', 'effectiveDate': meta.get('effectiveDate') or '',
+                    'employeeConsent': meta.get('employeeConsent') or ''
+                })
+            out.sort(key=lambda x: x.get('at') or '', reverse=True)
+            return res.json({'rows': out[:100]})
+
         # Koreksi absensi: permintaan karyawan dan keputusan HR disimpan sebagai
         # audit append-only. Waktu absensi mentah tidak pernah ditimpa.
+        if aksi == 'saldo_cuti_saya':
+            if not row or rowdata(row).get('status') != 'active':
+                return res.json({'error': 'Hanya karyawan aktif yang dapat melihat saldo cuti.'}, 403)
+            try: year = int(d.get('year') or waktu_wib().year)
+            except (TypeError, ValueError): raise ValueError('Tahun cuti tidak valid.')
+            if year < 2000 or year > waktu_wib().year + 1: raise ValueError('Tahun cuti di luar rentang yang diizinkan.')
+            return res.json(leave_summary(db, uid, rowdata(row), year))
+
         if aksi == 'ajukan_koreksi_absen':
             if not row or rowdata(row).get('status') != 'active':
                 return res.json({'error': 'Hanya karyawan aktif yang dapat mengajukan koreksi.'}, 403)
@@ -450,7 +681,11 @@ def main(context):
                 try: active_rejection = active_rejection and datetime.fromisoformat(expires.replace('Z', '+00:00')) > datetime.now(timezone.utc)
                 except ValueError: active_rejection = False
             rejection = {'status': 'rejected', 'rejectedAt': rejected.get('rejectedAt'), 'expiresAt': expires} if active_rejection else None
-            return res.json({'profil': profil(row.get('data', row)) if row else None, 'penolakan': rejection,
+            profile = profil(row.get('data', row)) if row else None
+            if profile is not None:
+                # Metadata pembuatan baris menjadi fallback tanggal registrasi; tidak mengubah data historis.
+                profile['registeredAt'] = str(row.get('$createdAt') or row.get('createdAt') or profile.get('registeredAt') or '')
+            return res.json({'profil': profile, 'penolakan': rejection,
                              'kantor': {'lat': k['lat'], 'lng': k['lng'], 'radiusM': k['radius'], 'maxAccuracyM': k['akurasi'], 'faceThreshold': k['wajah'], 'spoofThreshold': k['spoof'], 'hrContact': k['hrContact']}})
         if d.get('aksi') == 'office_config':
             k = kantor(db)
@@ -788,13 +1023,24 @@ def main(context):
                 raw = [x.get('data', x) for x in rs.get('rows', [])]
                 return res.json({'doc': hari_doc(terapkan_koreksi_absen(db, uid, raw)) or None})
             if d['aksi'] == 'riwayat':
-                rs = db.list_rows('belgindo', 'absensi', [Query.equal('uid', [uid]), Query.order_desc('$createdAt'), Query.limit(100)]).to_dict()
-                per = {}
-                raw = [x.get('data', x) for x in rs.get('rows', [])]
+                # Mode tahunan untuk kalender/rekap karyawan. Ambil beberapa halaman
+                # agar satu tahun penuh (masuk + pulang) tidak terpotong pada 100 baris.
+                try: selected_year = int(d.get('year') or (datetime.now(timezone.utc) + timedelta(hours=7)).year)
+                except (TypeError, ValueError): raise ValueError('Tahun riwayat tidak valid.')
+                if selected_year < 2000 or selected_year > (datetime.now(timezone.utc) + timedelta(hours=7)).year + 1:
+                    raise ValueError('Tahun riwayat di luar rentang yang diizinkan.')
+                raw = []
+                for offset in (0, 500, 1000):
+                    rs = db.list_rows('belgindo', 'absensi', [Query.equal('uid', [uid]), Query.order_desc('$createdAt'), Query.limit(500), Query.offset(offset)]).to_dict()
+                    page = [x.get('data', x) for x in rs.get('rows', [])]
+                    raw.extend(x for x in page if str(x.get('tanggal') or '').startswith(f'{selected_year:04d}-'))
+                    if len(page) < 500: break
                 raw = terapkan_koreksi_absen(db, uid, raw)
+                per = {}
                 for x in raw:
                     per.setdefault(x['tanggal'], []).append(x)
-                return res.json({'riwayat': [hari_doc(per[k]) for k in sorted(per, reverse=True)[:31]]})
+                result = [hari_doc(per[k]) for k in sorted(per, reverse=True)]
+                return res.json({'year': selected_year, 'riwayat': result})
             if not r or r.get('status') != 'active' or not r.get('position'):
                 return res.json({'error': 'Akun karyawan belum aktif.'}, 403)
             tipe = d.get('type')

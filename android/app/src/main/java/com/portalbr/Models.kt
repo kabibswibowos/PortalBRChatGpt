@@ -60,7 +60,20 @@ data class Employee(
     val faceEnrollmentUntil: Timestamp?,
     val face: List<FloatArray>,  // beberapa template wajah (192 dimensi)
     val birthDate: String = "",
-    val isCoordinator: Boolean = false
+    val isCoordinator: Boolean = false,
+    val address: String = "",
+    val nik: String = "",
+    val birthPlace: String = "",
+    val gender: String = "",
+    val religion: String = "",
+    val education: Map<String, Any?> = emptyMap(),
+    val previousWorkHistory: List<Map<String, Any?>> = emptyList(),
+    val workArea: String = "",
+    val division: String = "",
+    val joinDate: String = "",
+    val registeredAt: String = "",
+    val lifecycleReason: String = "",
+    val lifecycleEffectiveDate: String = ""
 ) {
     val active get() = status == "active" && position.isNotBlank()
 
@@ -98,7 +111,22 @@ data class Employee(
                 faceEnrollmentUntil = d.getTimestamp("faceEnrollmentUntil"),
                 face = templates,
                 birthDate = d.getString("birthDate") ?: "",
-                isCoordinator = d.getBoolean("isCoordinator") == true
+                isCoordinator = d.getBoolean("isCoordinator") == true,
+                address = d.getString("address") ?: "",
+                nik = d.getString("nik") ?: "",
+                birthPlace = d.getString("birthPlace") ?: "",
+                gender = d.getString("gender") ?: "",
+                religion = d.getString("religion") ?: "",
+                education = (d.get("education") as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: emptyMap(),
+                previousWorkHistory = (d.get("workHistory") as? List<*>)?.mapNotNull { item ->
+                    (item as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value }
+                } ?: emptyList(),
+                workArea = d.getString("workArea") ?: d.getString("jobSection") ?: d.getString("section") ?: d.getString("department") ?: "",
+                division = d.getString("division") ?: d.getString("divisionName") ?: "",
+                joinDate = d.getString("joinDate") ?: d.getString("startDate") ?: d.getString("hireDate") ?: d.getString("employmentStartDate") ?: "",
+                registeredAt = d.getString("registeredAt") ?: "",
+                lifecycleReason = d.getString("lifecycleReason") ?: "",
+                lifecycleEffectiveDate = d.getString("lifecycleEffectiveDate") ?: ""
             )
         }
     }

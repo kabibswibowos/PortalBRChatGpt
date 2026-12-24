@@ -20,6 +20,11 @@ import kotlinx.coroutines.launch
 /** Firebase hanya dipakai untuk mengirim pemberitahuan; data resmi tetap berasal dari Appwrite. */
 object PushMessaging {
     private const val CHANNEL_ID = "belgindo_updates"
+    private val CHANNELS = listOf(
+        "belgindo_updates" to "Informasi perusahaan",
+        "belgindo_hr" to "Persetujuan dan pengajuan HR",
+        "belgindo_security" to "Keamanan akun dan perangkat"
+    )
 
     fun initialize(context: Context): Boolean {
         if (FirebaseApp.getApps(context).isNotEmpty()) return true
@@ -61,15 +66,21 @@ object PushMessaging {
         Repo.unregisterFcmToken(context.applicationContext)
     }
 
-    fun show(context: Context, title: String, body: String) {
+    fun show(context: Context, title: String, body: String, category: String = "umum") {
         if (title.isBlank() && body.isBlank()) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val normalized = category.lowercase()
+        val channelId = when {
+            normalized.contains("keamanan") || normalized.contains("security") || normalized.contains("perangkat") -> "belgindo_security"
+            normalized.contains("izin") || normalized.contains("cuti") || normalized.contains("pengajuan") || normalized.contains("persetujuan") || normalized.contains("hr") -> "belgindo_hr"
+            else -> CHANNEL_ID
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Pemberitahuan Belgindo", NotificationManager.IMPORTANCE_DEFAULT))
+            CHANNELS.forEach { (id, name) -> manager.createNotificationChannel(NotificationChannel(id, name, NotificationManager.IMPORTANCE_DEFAULT)) }
         }
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_bell).setContentTitle(title.ifBlank { "Belgindo Attend" })
             .setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pending).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
@@ -88,6 +99,7 @@ class PushMessagingService : FirebaseMessagingService() {
         super.onMessageReceived(message)
         val title = message.notification?.title ?: message.data["title"].orEmpty()
         val body = message.notification?.body ?: message.data["body"].orEmpty()
-        PushMessaging.show(applicationContext, title, body)
+        val category = message.data["kategori"] ?: message.data["category"] ?: "umum"
+        PushMessaging.show(applicationContext, title, body, category)
     }
 }

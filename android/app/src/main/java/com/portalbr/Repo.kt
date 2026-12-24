@@ -93,6 +93,37 @@ object Repo {
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
+    /** Riwayat perubahan status kepegawaian milik akun yang sedang login. */
+    suspend fun employmentHistory(): List<Map<String, Any?>> {
+        val arr = Api.call("riwayat_kepegawaian").optJSONArray("rows") ?: return emptyList()
+        return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
+    }
+
+    /** Hak, pemakaian, saldo, dan riwayat cuti milik akun yang sedang login. */
+    suspend fun leaveSummary(year: Int): Map<String, Any?> {
+        val o = Api.call("saldo_cuti_saya", JSONObject().put("year", year))
+        return jsonMap(o)
+    }
+
+    suspend fun helpCreate(category: String, subject: String, message: String): Map<String, Any?> {
+        val o = Api.call("help_create", JSONObject().put("category", category).put("subject", subject).put("message", message))
+        return o.optJSONObject("conversation")?.let { jsonMap(it) } ?: emptyMap()
+    }
+
+    suspend fun helpConversations(): List<Map<String, Any?>> {
+        val a = Api.call("help_my_conversations").optJSONArray("rows") ?: return emptyList()
+        return (0 until a.length()).map { jsonMap(a.getJSONObject(it)) }
+    }
+
+    suspend fun helpMessages(conversationId: String): List<Map<String, Any?>> {
+        val a = Api.call("help_my_messages", JSONObject().put("conversationId", conversationId)).optJSONArray("rows") ?: return emptyList()
+        return (0 until a.length()).map { jsonMap(a.getJSONObject(it)) }
+    }
+
+    suspend fun helpReply(conversationId: String, message: String) {
+        Api.call("help_my_reply", JSONObject().put("conversationId", conversationId).put("message", message))
+    }
+
     suspend fun warningLetters(): List<Map<String, Any?>> {
         val arr = Api.call("surat_peringatan_saya").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
@@ -280,6 +311,19 @@ object Repo {
             DayRecord(date, inTs?.let { fmt(it) }, outTs?.let { fmt(it) },
                 inTs?.let { lateMinutes(it, o.optJSONObject("schedule")?.optString("startTime")?.takeIf(String::isNotBlank) ?: emp.workStart) } ?: 0)
         }
+    }
+
+    /** Riwayat absensi lengkap untuk satu tahun kalender. */
+    suspend fun historyForYear(uid: String, emp: Employee, year: Int): List<DayRecord> {
+        val arr = Api.call("riwayat", JSONObject().put("year", year)).optJSONArray("riwayat") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val date = o.optString("date")
+            val inTs = parseTs(o.optJSONObject("checkIn")?.opt("ts"))
+            val outTs = parseTs(o.optJSONObject("checkOut")?.opt("ts"))
+            DayRecord(date, inTs?.let { fmt(it) }, outTs?.let { fmt(it) },
+                inTs?.let { lateMinutes(it, o.optJSONObject("schedule")?.optString("startTime")?.takeIf(String::isNotBlank) ?: emp.workStart) } ?: 0)
+        }.sortedByDescending { it.date }
     }
 
     private val tf = DateTimeFormatter.ofPattern("HH:mm")
