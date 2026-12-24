@@ -177,7 +177,11 @@ class LivenessAnalyzer(
             }
             return retained
         } finally {
-            if (!keepBmp && !crop.isRecycled) crop.recycle()
+            // FIX BUILD v1.4.31: 'keepBmp' adalah variabel lokal analyze() dan tidak
+            // terlihat di sini. Crop sampel pertama dipertahankan sebagai firstCrop
+            // (untuk verifikasi ulang di server); crop frame lain didaur ulang agar
+            // tidak bocor memori.
+            if (crop !== firstCrop && !crop.isRecycled) crop.recycle()
         }
     }
 

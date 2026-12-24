@@ -403,8 +403,10 @@ private fun AppRoot(activity: Activity) {
 
     fun resetPasswordViaGoogle(emp: Employee, pw: String, onDone: (String?) -> Unit) = scope.launch {
         try {
-            val res = Repo.forgotPassword(pw)
-            UnlockStore.saveToken(ctx, res.optString("unlockToken"))
+            // FIX BUILD v1.4.31: forgotPassword() mengembalikan Pair<String, String>
+            // (unlockToken to unlockExpiresAt), bukan JSONObject, jadi destructuring.
+            val (unlockToken, _) = Repo.forgotPassword(pw)
+            UnlockStore.saveToken(ctx, unlockToken)
             gatePassed = true
             onDone(null)
             val fresh = Repo.employee(emp.uid) ?: emp
@@ -677,7 +679,7 @@ private fun AppRoot(activity: Activity) {
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.Rejected -> RejectedScreen(s.rejection, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
-            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometric, contact = office.hrContact,
+            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometricEnabled, contact = office.hrContact,
                 busy = busy, forgotFlow = forgotFlow,
                 onUnlockPassword = { pw, onDone -> unlockViaPassword(s.emp, pw, onDone) },
                 onUnlockBiometric = { onDone -> unlockViaBiometric(s.emp, onDone) },
@@ -1013,7 +1015,10 @@ private fun HomeScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         notificationAllowed = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
-    val correctionScope = rememberCoroutineScope()
+    // FIX BUILD v1.4.31: HomeScreen belum punya 'scope'; penamaan kembali
+    // correctionScope menjadi scope agar semua launch coroutine di layar ini
+    // (keamanan akun, dialog password, koreksi absensi) memakai satu scope.
+    val scope = rememberCoroutineScope()
     var showAttendanceCorrection by remember { mutableStateOf(false) }
     var correctionDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
     var correctionType by remember { mutableStateOf("masuk") }
@@ -1028,6 +1033,10 @@ private fun HomeScreen(
     var pwSet by remember { mutableStateOf(false) }
     var bioEnabled by remember { mutableStateOf(false) }
     var pendingBioEnable by remember { mutableStateOf(false) }
+    // FIX BUILD v1.4.31: deklarasi selectedTab dipindah ke ATAS LaunchedEffect
+    // yang memakainya (sebelumnya dideklarasikan setelah blok keamanan akun,
+    // sehingga referensi 'selectedTab' gagal dikompilasi).
+    var selectedTab by remember { mutableIntStateOf(0) }
     LaunchedEffect(selectedTab) {
         if (selectedTab == 6) {
             runCatching {
@@ -1086,7 +1095,6 @@ private fun HomeScreen(
             }
         } finally { securityBusy = false }
     }
-    var selectedTab by remember { mutableIntStateOf(0) }
     // Riwayat navigasi tab: tombol Back mengembalikan halaman sebelumnya,
     // bukan langsung menutup Activity. Dialog Compose tetap menangani Back-nya sendiri.
     val tabBackStack = remember { mutableStateListOf<Int>() }
@@ -1936,7 +1944,7 @@ private fun HomeScreen(
                                 correctionMessage?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318)) }
                             } },
                             confirmButton = { TextButton(onClick = {
-                                correctionScope.launch {
+                                scope.launch {
                                     correctionBusy = true
                                     correctionMessage = null
                                     try {
@@ -1980,7 +1988,7 @@ private fun HomeScreen(
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
     if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo, subReason, otherReason -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo, subReason, otherReason) })
     passwordDialogMode?.let { mode ->
-        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy,
+        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy, message = securityMsg,
             onSubmit = { current, newPw, onDone -> scope.launch {
                 securityBusy = true
                 try {
