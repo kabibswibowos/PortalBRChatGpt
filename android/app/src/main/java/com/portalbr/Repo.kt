@@ -63,6 +63,7 @@ object Repo {
     }
 
     private fun jsonMap(o: JSONObject): Map<String, Any?> = jsonToAny(o) as? Map<String, Any?> ?: emptyMap()
+
     suspend fun holidays(year: Int): List> {
         val arr = Api.call("libur", JSONObject()).optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
@@ -162,7 +163,7 @@ object Repo {
         if (fileId.isNotBlank()) Api.call("bersihkan", JSONObject().put("fileId", fileId))
     }
 
-    fun todayId(uid: String) = "${uid}_${LocalDate.now(Config.ZONE).toString().replace("-", "") }"
+    fun todayId(uid: String) = "${uid}_${LocalDate.now(Config.ZONE).toString().replace("-", "")}"
     @Volatile var lastLateLevel: String = "normal"
         private set
 
@@ -227,8 +228,8 @@ object Repo {
 
     suspend fun mandorOvertimes(): List> {
         val arr = Api.call("list_lembur_koordinator").optJSONArray("rows") ?: return emptyList()
-        return (0 until arr.length()).map {
-            val o = arr.getJSONObject(it)
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
             jsonMap(o).toMutableMap().apply {
                 put("_id", o.optString("$" + "id"))
                 put("endTime", o.optString("end"))
@@ -250,7 +251,10 @@ object Repo {
             val o = arr.getJSONObject(i)
             val start = o.optString("start").ifBlank { null }
             val end = o.optString("end").ifBlank { null }
-            val duration = runCatching { java.time.Duration.between(LocalTime.parse(start ?: "00:00"), LocalTime.parse(end ?: "00:00")).toMinutes().toInt().let { if (it < 0) it + 1440 else it } }.getOrDefault(0)
+            val duration = runCatching {
+                java.time.Duration.between(LocalTime.parse(start ?: "00:00"), LocalTime.parse(end ?: "00:00"))
+                    .toMinutes().toInt().let { if (it < 0) it + 1440 else it }
+            }.getOrDefault(0)
             OvertimeRecord(o.optString("$" + "id"), o.optString("tanggal"), start, end, o.optString("note"), o.optString("status"), duration)
         }
     }
@@ -263,7 +267,10 @@ object Repo {
 
     suspend fun permissionHistory(uid: String): List<PermissionRecord> {
         val arr = Api.call("riwayat_izin").optJSONArray("rows") ?: return emptyList()
-        return (0 until arr.length()).map { i -> val o = arr.getJSONObject(i); PermissionRecord(o.optString("startDate"), o.optString("endDate"), o.optString("category"), o.optString("reason"), o.optString("status", "pending"), o.optString("requestedTime").ifBlank { null }) }
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            PermissionRecord(o.optString("startDate"), o.optString("endDate"), o.optString("category"), o.optString("reason"), o.optString("status", "pending"), o.optString("requestedTime").ifBlank { null })
+        }
     }
 
     suspend fun history(uid: String, emp: Employee): List<DayRecord> {
