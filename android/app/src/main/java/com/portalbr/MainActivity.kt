@@ -1313,8 +1313,8 @@ private fun HomeScreen(
                     val visibleNotices = notices.filter { n ->
                         when (noticeFilter) {
                             "Belum dibaca" -> n["read"] != true
-                            "HR" -> n["kategori"]?.toString()?.lowercase() in listOf("hr", "cuti", "izin", "pengajuan", "persetujuan")
-                            "Umum" -> n["kategori"]?.toString()?.lowercase() !in listOf("hr", "cuti", "izin", "pengajuan", "persetujuan")
+                            "HR" -> n["kategori"]?.toString()?.lowercase() in listOf("hr", "cuti", "izin", "pengajuan", "persetujuan", "pesan_pribadi_hr")
+                            "Umum" -> n["kategori"]?.toString()?.lowercase() !in listOf("hr", "cuti", "izin", "pengajuan", "persetujuan", "pesan_pribadi_hr")
                             else -> true
                         }
                     }
@@ -1327,13 +1327,14 @@ private fun HomeScreen(
                                 if (isUnread) Box(Modifier.padding(top = 5.dp).size(9.dp).background(Teal, androidx.compose.foundation.shape.CircleShape))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(n["judul"].toString().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium)
+                                    if (n["kategori"]?.toString() == "pesan_pribadi_hr") Text("PESAN PRIBADI (HR)", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
                                     Text(n["isi"].toString().replace('\n', ' ').take(115).let { if (n["isi"].toString().length > 115) "$it…" else it }, color = Ink, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
                                     Text(n["waktu"].toString().take(16).replace("T", " · "), color = Muted, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
                     }
-                    Text("Surat peringatan", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Pesan Pribadi (HR) · Surat Peringatan", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (warningLetters.isEmpty()) Text("Tidak ada surat peringatan.", color = Muted)
                     warningLetters.forEach { sp ->
                         val revoked = sp["status"].toString() == "retracted"
@@ -1660,7 +1661,7 @@ private fun helpStatusLabel(status: String?): String = when (status) {
     var subject by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf("") }
-    var creating by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val categories = listOf("Absensi dan keterlambatan", "Cuti dan izin", "Lembur", "Gaji dan administrasi", "Kendala aplikasi", "Keluhan pekerjaan", "Lainnya")
@@ -1708,7 +1709,7 @@ private fun helpStatusLabel(status: String?): String = when (status) {
                     }, enabled = !busy && reply.isNotBlank() && selected?.get("status") != "closed", modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Mengirim…" else "Kirim Balasan") }
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { creating = false; refresh() }, modifier = Modifier.weight(1f)) { Text("Pesan Saya") }
+                        OutlinedButton(onClick = { creating = false; refresh() }, modifier = Modifier.weight(1f)) { Text("Riwayat Pesan") }
                         Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) { Text("Buat Pesan") }
                     }
                     if (creating) {
