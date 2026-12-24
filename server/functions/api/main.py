@@ -200,36 +200,32 @@ def _angka(v, default=0.0):
     except (TypeError, ValueError):
         return default
 
-def _leave_days(start, end, work_days):
-    """Hitung hari kerja berdasarkan jadwal karyawan; default Senin-Sabtu."""
-    a, b = valid_tanggal(start), valid_tanggal(end)
-    if b < a: return 0
-    allowed = set(work_days) if isinstance(work_days, list) and work_days else {1, 2, 3, 4, 5, 6}
-    total, day = 0, a
-    while day <= b:
-        if day.isoweekday() in allowed: total += 1
-        day += timedelta(days=1)
-    return total
+CUTI = ('cuti', 'leave', 'annual leave', 'cuti tahunan')
+
+def berhak_cuti(e):
+    return all(str(e.get(k) or '').strip() for k in ('position', 'workArea', 'division'))
+
+def hari_libur(db):
+    rows = db.list_rows('belgindo', 'holidays', [Query.order_desc('tanggal'), Query.limit(500)]).to_dict().get('rows', [])
+    return {str(rowdata(x).get('tanggal') or '')[:10] for x in rows}
+
+def potongan(tgl, libur):
+    """0 = tidak boleh cuti (Minggu/tanggal merah)."""
+    d = valid_tanggal(tgl)
+    if d.isoweekday() == 7 or d.isoformat() in libur: return 0
+    nempel = any((d + timedelta(days=n)).isoformat() in libur for n in (-1, 1))
+    return 3 if d.isoweekday() in (1, 6) or nempel else 1
 
 def leave_summary(db, uid, employee, year):
     """Saldo cuti hanya memakai hak/penyesuaian yang eksplisit di profil HR.
     Tidak mengarang hak cuti jika HR belum mengisinya.
     """
-    entitlement_map = lj(employee.get('leaveEntitlementByYear'), {})
-    carry_map = lj(employee.get('leaveCarryInByYear'), {})
-    adjustment_map = lj(employee.get('leaveAdjustmentByYear'), {})
-    entitlement = _angka(entitlement_map.get(str(year), employee.get('annualLeaveEntitlement', employee.get('leaveEntitlement', 0))))
-    carry_default = employee.get('leaveCarryIn', 0) if year == waktu_wib().year else 0
-    carry = _angka(carry_map.get(str(year), carry_default))
-    try:
-        adjustment = float(adjustment_map.get(str(year), 0))
-        if not math.isfinite(adjustment): adjustment = 0.0
-    except (TypeError, ValueError): adjustment = 0.0
+    libur, pending = hari_libur(db), 0
+    boleh = berhak_cuti(employee)
     rows = audit_rows_for_user(db, uid, 500)
     requests = [a for a in rows if a.get('action') == 'ajukan_izin']
     reviews = Reviews(db, 'absence_reviews').load([a.get('$id') for a in requests])
     history, used = [], 0
-    work_days = lj(employee.get('workDays'), [])
     for a in requests:
         meta = lj(a.get('meta') or a.get('toValue'), {})
         category = str(meta.get('category') or '').strip().lower()
@@ -240,21 +236,18 @@ def leave_summary(db, uid, employee, year):
         if not start.startswith(f'{year:04d}-') and not end.startswith(f'{year:04d}-'):
             continue
         status = reviews.get(a.get('$id'), {}).get('status', 'pending')
-        if status == 'approved':
-            # Hanya hitung bagian tanggal yang berada di tahun terpilih.
-            year_start, year_end = f'{year:04d}-01-01', f'{year:04d}-12-31'
-            counted_start, counted_end = max(start, year_start), min(end, year_end)
-            days = _leave_days(counted_start, counted_end, work_days) if counted_start <= counted_end else 0
-        else: days = 0
+        biaya = max(0, potongan(start, libur) - int(meta.get('kurang') or 0)) if start.startswith(f'{year:04d}-') else 0
+        days = biaya if status == 'approved' else 0
+        if status == 'pending': pending += biaya
         used += days
         history.append({'id': a.get('$id') or '', 'startDate': start, 'endDate': end,
             'reason': str(meta.get('reason') or ''), 'status': status, 'days': days,
             'submittedAt': a.get('at') or ''})
     history.sort(key=lambda x: x.get('startDate') or '', reverse=True)
-    total = entitlement + carry + adjustment
-    return {'year': year, 'entitlement': entitlement, 'carryIn': carry,
-        'adjustment': adjustment, 'used': used, 'balance': total - used,
-        'configured': bool(entitlement_map.get(str(year)) is not None or employee.get('annualLeaveEntitlement') is not None or employee.get('leaveEntitlement') is not None),
+    hak, lebaran = (12, -6) if boleh else (0, 0)
+    return {'year': year, 'entitlement': hak, 'carryIn': 0,
+        'adjustment': lebaran, 'used': used, 'pending': pending, 'balance': hak + lebaran - used,
+        'configured': boleh,
         'history': history}
 
 def action_izin(db, uid, employee, d, terlambat=False):
@@ -295,6 +288,16 @@ def action_izin(db, uid, employee, d, terlambat=False):
             if akhir != mulai:
                 raise ValueError('Izin keluar sementara hanya untuk satu hari.')
             meta.update(fromTime=dari, toTime=sampai)
+        if category.lower() in CUTI:
+            if akhir != mulai: raise ValueError('Cuti hanya boleh 1 tanggal per pengajuan.')
+            biaya = potongan(mulai.isoformat(), hari_libur(db))
+            if not biaya: raise ValueError('Tanggal tersebut hari Minggu atau tanggal merah.')
+            saldo = leave_summary(db, uid, employee, mulai.year)
+            if any(h['startDate'] == mulai.isoformat() and h['status'] != 'rejected' for h in saldo['history']):
+                raise ValueError('Cuti pada tanggal itu sudah diajukan.')
+            # Saldo habis tidak menolak: kelebihannya diputuskan HR.
+            sisa = max(0, int(saldo['balance'] - saldo['pending']))
+            if biaya > sisa: meta['kurang'] = biaya - sisa
         action = 'ajukan_izin'
     rid = audit_create(db, uid, employee, action, meta)
     return {'ok': True, 'id': rid, 'status': 'pending'}

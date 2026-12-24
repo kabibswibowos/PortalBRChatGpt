@@ -1355,6 +1355,7 @@ private fun HomeScreen(
                 6 -> {
                     BrandHeader("PENGATURAN APLIKASI")
                     Text("Pengaturan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    PasswordSettings()
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("PENGINGAT ABSENSI", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -1949,6 +1950,7 @@ private fun UnifiedRequestDialog(
     val ctx = LocalContext.current
     val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Izin Keluar Sementara", "Tidak Masuk", "Cuti")
     var category by remember { mutableStateOf(categories[0]) }
+    var keperluan by remember { mutableStateOf("Lainnya") }
     var expanded by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
     var startDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
@@ -2014,7 +2016,7 @@ private fun UnifiedRequestDialog(
                 value = startDate, onValueChange = {}, readOnly = true, label = { Text(if (isLate) "Tanggal kedatangan" else if (isTempOut) "Tanggal" else "Tanggal mulai") },
                 modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ chooseDate(startDate) { startDate = it; if (endDate < it) endDate = it } }) { Text("Kalender") } }
             )
-            if (!isLate && !isEarlyOut && !isTempOut) OutlinedTextField(
+            if (!isLate && !isEarlyOut && !isTempOut && category != "Cuti") OutlinedTextField(
                 value = endDate, onValueChange = {}, readOnly = true, label = { Text("Tanggal sampai") },
                 modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ chooseDate(endDate) { endDate = it } }) { Text("Kalender") } }
             )
@@ -2033,6 +2035,12 @@ private fun UnifiedRequestDialog(
                         isError = toTime.length == 5 && !validRange)
                 }
             }
+            if (category == "Cuti") {
+                Text("Keperluan (saldo habis tetap bisa diajukan, keputusan di HR)")
+                listOf("Menikah", "Keluarga meninggal", "Rawat inap (opname)", "Bencana alam", "Lainnya").forEach { k ->
+                    TextButton({ keperluan = k }) { Text((if (keperluan == k) "● " else "○ ") + k) }
+                }
+            }
             OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text(when (category) { "Cuti" -> "Alasan cuti"; "Izin Pulang Lebih Cepat" -> "Alasan pulang lebih cepat"; else -> "Alasan" }) }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Text("Foto pendukung dokumen (opsional, maks. 2 MB)", color = Ink, style = MaterialTheme.typography.labelLarge)
             Text(photoLabel, color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -2044,8 +2052,8 @@ private fun UnifiedRequestDialog(
         } },
         confirmButton = {
             TextButton(
-                enabled = reason.isNotBlank() && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
-                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut) startDate else endDate, reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
+                enabled = reason.isNotBlank() && (category == "Cuti" || startDate <= endDate) && (!isLate || validTime) && (!isTempOut || validRange),
+                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut || category == "Cuti") startDate else endDate, if (category == "Cuti") "[$keperluan] ${reason.trim()}" else reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
             ) { Text("Kirim") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
