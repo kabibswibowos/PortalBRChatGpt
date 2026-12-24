@@ -546,7 +546,7 @@ private fun AppRoot(activity: Activity) {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
                                 val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentFileId = fileId; fileId
                             }
-                            Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath)
+                            Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath, requestedTime)
                             notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
                         }
                         loadHome(s.emp)
@@ -877,20 +877,34 @@ private fun HomeScreen(
     // berkala agar tombol lembur baru muncul setelah jadwal pulang terlewati.
     var currentTime by remember { mutableStateOf(LocalTime.now(Config.ZONE)) }
     var liveOvertime by remember(overtimeToday?.id) { mutableStateOf(overtimeToday) }
+    // Disegarkan berkala agar persetujuan pulang cepat dari HR terbaca tanpa membuka ulang aplikasi.
+    var livePermissions by remember { mutableStateOf<List<PermissionRecord>>(emptyList()) }
     LaunchedEffect(emp.uid) {
+        var tick = 0
         while (true) {
             currentTime = LocalTime.now(Config.ZONE)
             liveOvertime = try { Repo.activeOvertime(emp.uid) } catch (_: Exception) { liveOvertime }
+            if (tick++ % 4 == 0) livePermissions = try { Repo.permissionHistory(emp.uid) } catch (_: Exception) { livePermissions }
             delay(15_000)
         }
     }
     val afterWorkEnd = WorkSchedule.isWorkDay(scheduleDate, emp.workDays) && runCatching { !currentTime.isBefore(LocalTime.parse(effectiveWorkEnd)) }.getOrDefault(false)
     val otStatusForLock = liveOvertime?.getString("status") ?: "none"
     val otEndTime = liveOvertime?.getString("endTime")
-    val clockOutLocked = otStatusForLock in listOf("approved", "hr_pending") && runCatching {
+    val overtimeLocked = otStatusForLock in listOf("approved", "hr_pending") && runCatching {
         val end = LocalTime.parse(otEndTime ?: LocalTime.parse(effectiveWorkEnd).plusHours(4).format(DateTimeFormatter.ofPattern("HH:mm")))
         currentTime.isBefore(end.minusMinutes(5))
     }.getOrDefault(true)
+    // Absen pulang aktif 5 menit sebelum jam pulang, kecuali ada izin pulang cepat yang disetujui.
+    val scheduledEnd = today?.getString("schedule.endTime") ?: effectiveWorkEnd
+    val outOpensAt = runCatching { LocalTime.parse(scheduledEnd).minusMinutes(5) }.getOrNull()
+    val todayText = scheduleDate.toString()
+    val earlyOutApproved = (permissions + livePermissions).any {
+        it.category.contains("pulang lebih cepat", ignoreCase = true) && it.status == "approved" &&
+            todayText >= it.date && todayText <= it.endDate.ifBlank { it.date }
+    }
+    val tooEarly = !earlyOutApproved && outOpensAt != null && currentTime.isBefore(outOpensAt)
+    val clockOutLocked = inTs != null && (overtimeLocked || tooEarly)
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
     ModalNavigationDrawer(
@@ -1084,7 +1098,7 @@ private fun HomeScreen(
                     if (outTs == null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = { if (inTs == null) onIn() else onOut() }, enabled = !(inTs != null && clockOutLocked), modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Teal)) {
-                                Text(if (inTs == null) "ABSEN MASUK" else "ABSEN PULANG")
+                                Text(if (inTs == null) "ABSEN MASUK" else if (tooEarly) "PULANG AKTIF $outOpensAt" else "ABSEN PULANG")
                             }
                             if (afterWorkEnd) Button(onClick = { showOvertime = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFB45309))) { Text("AJUKAN LEMBUR") }
                         }
@@ -1468,13 +1482,15 @@ private fun UnifiedRequestDialog(
     onSubmit: (String, String, String, String, String?, ByteArray?) -> Unit
 ) {
     val ctx = LocalContext.current
-    val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Tidak Masuk", "Cuti")
+    val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Izin Keluar Sementara", "Tidak Masuk", "Cuti")
     var category by remember { mutableStateOf(categories[0]) }
     var expanded by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
     var startDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
     var endDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
     var requestedTime by remember { mutableStateOf("") }          // kosong sampai karyawan mengisi
+    var fromTime by remember { mutableStateOf("") }
+    var toTime by remember { mutableStateOf("") }
     var photo by remember { mutableStateOf<ByteArray?>(null) }
     var photoLabel by remember { mutableStateOf("Belum ada foto (opsional)") }
     var camUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -1506,6 +1522,10 @@ private fun UnifiedRequestDialog(
 
     val isLate = category == "Datang Terlambat"
     val isEarlyOut = category == "Izin Pulang Lebih Cepat"
+    val isTempOut = category == "Izin Keluar Sementara"
+    val from = runCatching { LocalTime.parse(fromTime) }.getOrNull()
+    val to = runCatching { LocalTime.parse(toTime) }.getOrNull()
+    val validRange = from != null && to != null && to.isAfter(from)
     // Semua waktu HH:mm yang valid diterima, termasuk 00:00.
     val validTime = runCatching { LocalTime.parse(requestedTime) }.isSuccess
     AlertDialog(
@@ -1526,10 +1546,10 @@ private fun UnifiedRequestDialog(
                 }
             }
             OutlinedTextField(
-                value = startDate, onValueChange = {}, readOnly = true, label = { Text(if (isLate) "Tanggal kedatangan" else "Tanggal mulai") },
+                value = startDate, onValueChange = {}, readOnly = true, label = { Text(if (isLate) "Tanggal kedatangan" else if (isTempOut) "Tanggal" else "Tanggal mulai") },
                 modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ chooseDate(startDate) { startDate = it; if (endDate < it) endDate = it } }) { Text("Kalender") } }
             )
-            if (!isLate && !isEarlyOut) OutlinedTextField(
+            if (!isLate && !isEarlyOut && !isTempOut) OutlinedTextField(
                 value = endDate, onValueChange = {}, readOnly = true, label = { Text("Tanggal sampai") },
                 modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ chooseDate(endDate) { endDate = it } }) { Text("Kalender") } }
             )
@@ -1538,6 +1558,16 @@ private fun UnifiedRequestDialog(
                 label = "Jam kedatangan", placeholder = "HH:mm", modifier = Modifier.fillMaxWidth(),
                 isError = requestedTime.length == 5 && !validTime
             )
+            if (isTempOut) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MaskedField(value = fromTime, onValueChange = { fromTime = it }, mask = "##:##",
+                        label = "Dari jam", placeholder = "HH:mm", modifier = Modifier.weight(1f),
+                        isError = fromTime.length == 5 && from == null)
+                    MaskedField(value = toTime, onValueChange = { toTime = it }, mask = "##:##",
+                        label = "Sampai jam", placeholder = "HH:mm", modifier = Modifier.weight(1f),
+                        isError = toTime.length == 5 && !validRange)
+                }
+            }
             OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text(when (category) { "Cuti" -> "Alasan cuti"; "Izin Pulang Lebih Cepat" -> "Alasan pulang lebih cepat"; else -> "Alasan" }) }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Text("Foto pendukung dokumen (opsional, maks. 2 MB)", color = Ink, style = MaterialTheme.typography.labelLarge)
             Text(photoLabel, color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -1549,8 +1579,8 @@ private fun UnifiedRequestDialog(
         } },
         confirmButton = {
             TextButton(
-                enabled = reason.isNotBlank() && startDate <= endDate && (!isLate || validTime),
-                onClick = { onSubmit(category, startDate, if (isEarlyOut) startDate else endDate, reason.trim(), if (isLate) requestedTime else null, photo) }
+                enabled = reason.isNotBlank() && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
+                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut) startDate else endDate, reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
             ) { Text("Kirim") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }

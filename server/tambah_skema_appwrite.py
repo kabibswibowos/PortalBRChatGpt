@@ -260,6 +260,7 @@ def main():
         ("isMandiri", "boolean", None),
         ("division", "string", 64),
         ("teamGroupKey", "string", 64),
+        ("cancelReason", "string", 256),
     ]:
         if typ == "boolean":
             ensure_col("lembur", key, key, "boolean", required=False, default=False)

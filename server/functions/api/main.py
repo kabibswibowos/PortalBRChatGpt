@@ -124,6 +124,35 @@ def dok_put(db, key, value):
         if e.code != 404: raise
         db.create_row('belgindo', 'dok', key, data)
 
+class Reviews:
+    """Keputusan HR: satu baris `dok` per pengajuan. Baris gabungan lama tetap dibaca."""
+    def __init__(self, db, kind):
+        self.db, self.kind, self.cache, self.old = db, kind, {}, None
+
+    def _row_id(self, rid):
+        return 'v' + hashlib.sha1(f'{self.kind}|{rid}'.encode()).hexdigest()[:31]
+
+    def load(self, ids):
+        need = {self._row_id(r): str(r) for r in ids if r and str(r) not in self.cache}
+        if not need: return self
+        if self.old is None: self.old = dok_get(self.db, self.kind, {})
+        keys = list(need)
+        for i in range(0, len(keys), 100):
+            part = keys[i:i + 100]
+            rows = self.db.list_rows('belgindo', 'dok', [Query.equal('$id', part), Query.limit(len(part))]).to_dict().get('rows', [])
+            found = {x.get('$id'): lj(rowdata(x).get('payload'), {}) for x in rows}
+            for key in part:
+                self.cache[need[key]] = found.get(key) or self.old.get(need[key])
+        return self
+
+    def get(self, rid, default=None):
+        self.load([rid])
+        return self.cache.get(str(rid)) or default
+
+    def set(self, rid, value):
+        dok_put(self.db, self._row_id(rid), value)
+        self.cache[str(rid)] = value
+
 def waktu_wib():
     return datetime.now(timezone.utc) + timedelta(hours=7)
 
@@ -194,6 +223,13 @@ def action_izin(db, uid, employee, d, terlambat=False):
         if not category: raise ValueError('Kategori izin wajib dipilih.')
         meta = {'startDate': mulai.isoformat(), 'endDate': akhir.isoformat(), 'date': mulai.isoformat(),
                 'reason': reason, 'category': category, 'attachment': attachment}
+        if category.lower() == 'izin keluar sementara':
+            dari, sampai = str(d.get('fromTime') or ''), str(d.get('toTime') or '')
+            if menit(dari) is None or menit(sampai) is None or menit(sampai) <= menit(dari):
+                raise ValueError('Jam keluar dan jam kembali tidak valid.')
+            if akhir != mulai:
+                raise ValueError('Izin keluar sementara hanya untuk satu hari.')
+            meta.update(fromTime=dari, toTime=sampai)
         action = 'ajukan_izin'
     rid = audit_create(db, uid, employee, action, meta)
     return {'ok': True, 'id': rid, 'status': 'pending'}
@@ -201,8 +237,9 @@ def action_izin(db, uid, employee, d, terlambat=False):
 
 def approved_late_for_date(db, uid, tanggal, actual_minute=None):
     """Honor an approved late request only through its requested arrival time."""
-    reviews = dok_get(db, 'late_permission_reviews', {})
-    for a in audit_rows_for_user(db, uid, 150):
+    rows = audit_rows_for_user(db, uid, 150)
+    reviews = Reviews(db, 'late_permission_reviews').load([a.get('$id') for a in rows if a.get('action') == 'ajukan_terlambat'])
+    for a in rows:
         if a.get('action') != 'ajukan_terlambat':
             continue
         meta = lj(a.get('meta') or a.get('toValue'), {})
@@ -220,9 +257,10 @@ def approved_late_for_date(db, uid, tanggal, actual_minute=None):
 
 def approved_early_leave_for_date(db, uid, tanggal):
     """Early-out approval is an ordinary absence request with a recognized category."""
-    reviews = dok_get(db, 'absence_reviews', {})
+    rows = audit_rows_for_user(db, uid, 150)
+    reviews = Reviews(db, 'absence_reviews').load([a.get('$id') for a in rows if a.get('action') == 'ajukan_izin'])
     labels = ('pulang lebih cepat', 'izin pulang cepat', 'early leave')
-    for a in audit_rows_for_user(db, uid, 150):
+    for a in rows:
         if a.get('action') != 'ajukan_izin':
             continue
         meta = lj(a.get('meta') or a.get('toValue'), {})
@@ -253,10 +291,11 @@ def terapkan_koreksi_absen(db, uid, rows):
     except AppwriteException as e:
         if e.code == 404: return rows
         raise
-    reviews = dok_get(db, 'attendance_correction_reviews', {})
+    logs = [rowdata(x) | {'$id': x.get('$id')} for x in logs]
+    reviews = Reviews(db, 'attendance_correction_reviews').load([x['$id'] for x in logs])
     approved = {}
     for item in logs:
-        meta = lj(rowdata(item).get('meta'), {})
+        meta = lj(item.get('meta'), {})
         review = reviews.get(item.get('$id'), {})
         if review.get('status') == 'approved':
             approved[(meta.get('date'), meta.get('type'))] = review.get('correctedTime')
@@ -327,7 +366,7 @@ def main(context):
             if jenis not in ('masuk', 'pulang') or menit(jam) is None or not alasan or len(alasan) > 512:
                 return res.json({'error': 'Jenis, jam koreksi, dan alasan wajib diisi dengan benar.'}, 400)
             existing = audit_rows_for_user(db, uid, 250)
-            reviews = dok_get(db, 'attendance_correction_reviews', {})
+            reviews = Reviews(db, 'attendance_correction_reviews').load([a.get('$id') for a in existing if a.get('action') == 'attendance_correction_requested'])
             for a in existing:
                 if a.get('action') == 'attendance_correction_requested':
                     m = lj(a.get('meta'), {})
@@ -356,7 +395,7 @@ def main(context):
             is_hr = bool(hr_email and str(auth_user.get('email') or '').strip().lower() == hr_email)
             if aksi.startswith('hr_') and not is_hr:
                 return res.json({'error': 'Aksi ini khusus akun HR yang terdaftar.'}, 403)
-            reviews = dok_get(db, 'attendance_correction_reviews', {})
+            reviews = Reviews(db, 'attendance_correction_reviews')
             if aksi == 'hr_koreksi_absen_review':
                 rid = str(d.get('requestId') or '')
                 decision = str(d.get('decision') or '')
@@ -375,8 +414,7 @@ def main(context):
                 result = {'status': decision, 'correctedTime': corrected if decision == 'approved' else '',
                           'reviewedBy': uid, 'reviewedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
                           'hrReason': reason_hr[:512]}
-                reviews[rid] = result
-                dok_put(db, 'attendance_correction_reviews', reviews)
+                reviews.set(rid, result)
                 db.create_row('belgindo', 'audit_log', 'a' + uuid.uuid4().hex[:31], {
                     'actor': uid, 'actorName': str(auth_user.get('name') or auth_user.get('email') or 'HR')[:128],
                     'action': 'attendance_correction_' + decision, 'targetUid': request.get('targetUid') or '',
@@ -394,6 +432,7 @@ def main(context):
                     if e.code == 404: rows = []
                     else: raise
             out = []
+            reviews.load([a.get('$id') for a in rows if a.get('action') == 'attendance_correction_requested'])
             for a in rows:
                 if a.get('action') != 'attendance_correction_requested': continue
                 meta = lj(a.get('meta'), {})
@@ -569,10 +608,11 @@ def main(context):
             return res.json(action_izin(db, uid, rowdata(row), d, d['aksi'] == 'ajukan_terlambat'))
         if d.get('aksi') == 'riwayat_izin':
             if not row: return res.json({'rows': []})
-            reviews_late = dok_get(db, 'late_permission_reviews', {})
-            reviews_abs = dok_get(db, 'absence_reviews', {})
+            rows = audit_rows_for_user(db, uid, 150)
+            reviews_late = Reviews(db, 'late_permission_reviews').load([a.get('$id') for a in rows if a.get('action') == 'ajukan_terlambat'])
+            reviews_abs = Reviews(db, 'absence_reviews').load([a.get('$id') for a in rows if a.get('action') == 'ajukan_izin'])
             out = []
-            for a in audit_rows_for_user(db, uid, 150):
+            for a in rows:
                 act = a.get('action')
                 if act not in ('ajukan_izin', 'ajukan_terlambat'): continue
                 meta = lj(a.get('meta') or a.get('toValue'), {})
@@ -581,7 +621,7 @@ def main(context):
             return res.json({'rows': out})
         if d.get('aksi') == 'cek_izin_terlambat':
             tanggal = valid_tanggal(d.get('date')).isoformat()
-            reviews = dok_get(db, 'late_permission_reviews', {})
+            reviews = Reviews(db, 'late_permission_reviews')
             approved = False; status = 'none'
             for a in audit_rows_for_user(db, uid, 150):
                 if a.get('action') != 'ajukan_terlambat': continue
@@ -788,8 +828,8 @@ def main(context):
                 akhir = menit(jd['endTime'])
                 if akhir is None:
                     raise ValueError('Jadwal pulang karyawan belum valid. Hubungi HR.')
-                if mnt < akhir and not approved_early_leave_for_date(db, uid, tgl):
-                    return res.json({'error': 'Absen pulang sebelum pukul %s memerlukan persetujuan Izin Pulang Lebih Cepat.' % jd['endTime']}, 403)
+                if mnt < akhir - 5 and not approved_early_leave_for_date(db, uid, tgl):
+                    return res.json({'error': 'Absen pulang aktif 5 menit sebelum pukul %s. Lebih awal dari itu memerlukan Izin Pulang Lebih Cepat.' % jd['endTime']}, 403)
                 try:
                     lb = db.get_row('belgindo', 'lembur', overtime_id(uid, tgl)).to_dict()
                     lb = lb.get('data', lb)
@@ -844,7 +884,7 @@ def main(context):
                         status_done = 'completed_pending_hr' if ot.get('isMandiri') else 'completed'
                         db.update_row('belgindo', 'lembur', oid, {'status': status_done, 'submittedAt': now.isoformat(timespec='seconds')})
                 except AppwriteException as e:
-                    if e.code != 404: raise
+                    if e.code != 404: context.error('Absen tersimpan, status lembur gagal diperbarui: ' + str(e)[:160])
             return res.json({'ok': True, 'timestampMillis': int(now.timestamp() * 1000), 'distanceM': round(jrk, 2), 'lateLevel': lvl})
         if d.get('aksi') != 'daftar':
             return res.json({'error': 'Aksi tidak dikenal'}, 400)

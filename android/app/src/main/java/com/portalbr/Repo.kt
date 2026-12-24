@@ -186,9 +186,12 @@ object Repo {
         return ts
     }
 
-    suspend fun submitAbsence(uid: String, emp: Employee, startDate: String, endDate: String, reason: String, category: String, photoPath: String?) {
-        Api.call("ajukan_izin", JSONObject().put("startDate", startDate).put("endDate", endDate)
-            .put("reason", reason).put("category", category).put("attachment", photoPath ?: ""))
+    suspend fun submitAbsence(uid: String, emp: Employee, startDate: String, endDate: String, reason: String, category: String, photoPath: String?, timeRange: String? = null) {
+        val body = JSONObject().put("startDate", startDate).put("endDate", endDate)
+            .put("reason", reason).put("category", category).put("attachment", photoPath ?: "")
+        // Hanya Izin Keluar Sementara yang membawa rentang jam "HH:mm-HH:mm".
+        timeRange?.split("-")?.takeIf { it.size == 2 }?.let { body.put("fromTime", it[0]).put("toTime", it[1]) }
+        Api.call("ajukan_izin", body)
     }
 
     suspend fun submitLatePermission(uid: String, emp: Employee, date: String, reason: String, requestedTime: String, photoPath: String?) {
@@ -259,7 +262,7 @@ object Repo {
 
     suspend fun permissionHistory(uid: String): List<PermissionRecord> {
         val arr = Api.call("riwayat_izin").optJSONArray("rows") ?: return emptyList()
-        return (0 until arr.length()).map { i -> val o = arr.getJSONObject(i); PermissionRecord(o.optString("startDate"), o.optString("endDate"), o.optString("category"), o.optString("reason"), o.optString("status", "pending"), o.optString("requestedTime").ifBlank { null }) }
+        return (0 until arr.length()).map { i -> val o = arr.getJSONObject(i); PermissionRecord(o.optString("startDate"), o.optString("endDate"), o.optString("category"), o.optString("reason"), o.optString("status", "pending"), o.optString("requestedTime").ifBlank { if (o.optString("fromTime").isBlank()) null else "${o.optString("fromTime")}-${o.optString("toTime")}" }) }
     }
 
     suspend fun history(uid: String, emp: Employee): List<DayRecord> {
