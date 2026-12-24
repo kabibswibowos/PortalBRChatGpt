@@ -1,4 +1,4 @@
-Belgindo Attend - Icon library
+Portal BR - Icon library
 All 32 illustrations supplied by the user are retained as optimized 512px WebP assets in res/drawable-nodpi. Icons not currently used in the UI are intentionally retained for future use.
 
 01. 1798106215351.png -> res/drawable-nodpi/camera_face_scan.webp

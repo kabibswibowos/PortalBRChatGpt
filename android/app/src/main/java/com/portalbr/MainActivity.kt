@@ -655,10 +655,10 @@ internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
             shadowElevation = 2.dp,
             modifier = Modifier.size(50.dp)
         ) {
-            FeatureArtwork(R.drawable.app_overtime, Modifier.padding(4.dp), "Belgindo Attend")
+            FeatureArtwork(R.drawable.portal_br_logo, Modifier.padding(4.dp), "Portal BR")
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Belgindo Attend", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
             Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         }
     }
@@ -1197,8 +1197,8 @@ private fun HomeScreen(
                             Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            TextButton(onClick = { showCalendar = true }) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { FeatureArtwork(R.drawable.calendar_schedule, Modifier.size(22.dp)); Text("KALENDER", color = Teal, fontWeight = FontWeight.Bold) } }
-                            TextButton(onClick = { navigateToTab(9) }) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { FeatureArtwork(R.drawable.help_center, Modifier.size(22.dp)); Text("BANTUAN", color = Teal, fontWeight = FontWeight.Bold) } }
+                            IconButton(onClick = { showCalendar = true }) { FeatureArtwork(R.drawable.calendar_schedule, Modifier.size(28.dp), "Kalender") }
+                            IconButton(onClick = { navigateToTab(9) }) { FeatureArtwork(R.drawable.help_center, Modifier.size(28.dp), "Bantuan") }
                         }
                     }
                     Text(
