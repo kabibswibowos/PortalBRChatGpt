@@ -348,8 +348,8 @@ private fun AppRoot(activity: Activity) {
 
     fun resetPasswordViaGoogle(emp: Employee, pw: String, onDone: (String?) -> Unit) = scope.launch {
         try {
-            val res = Repo.forgotPassword(pw)
-            UnlockStore.saveToken(ctx, res.optString("unlockToken"))
+            val (unlockToken, _) = Repo.forgotPassword(pw)
+            UnlockStore.saveToken(ctx, unlockToken)
             gatePassed = true
             onDone(null)
             val fresh = Repo.employee(emp.uid) ?: emp
@@ -622,7 +622,7 @@ private fun AppRoot(activity: Activity) {
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
             is Screen.Rejected -> RejectedScreen(s.rejection, busy,
                 onRefresh = { scope.launch { busy = true; refresh(); busy = false } }, onLogout = { signOut() })
-            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometric, contact = office.hrContact,
+            is Screen.Locked -> LockedScreen(emp = s.emp, biometricEnabled = s.biometricEnabled, contact = office.hrContact,
                 busy = busy, forgotFlow = forgotFlow,
                 onUnlockPassword = { pw, onDone -> unlockViaPassword(s.emp, pw, onDone) },
                 onUnlockBiometric = { onDone -> unlockViaBiometric(s.emp, onDone) },
@@ -945,6 +945,7 @@ private fun HomeScreen(
     onLogout: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var networkAvailable by remember { mutableStateOf(DeviceStatus.hasValidatedInternet(ctx)) }
     var deviceSecurity by remember { mutableStateOf(SecurityGuard.check(ctx)) }
     LaunchedEffect(Unit) {
@@ -973,6 +974,7 @@ private fun HomeScreen(
     var pwSet by remember { mutableStateOf(false) }
     var bioEnabled by remember { mutableStateOf(false) }
     var pendingBioEnable by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     LaunchedEffect(selectedTab) {
         if (selectedTab == 6) {
             runCatching {
@@ -1031,7 +1033,6 @@ private fun HomeScreen(
             }
         } finally { securityBusy = false }
     }
-    var selectedTab by remember { mutableIntStateOf(0) }
     // Riwayat navigasi tab: tombol Back mengembalikan halaman sebelumnya,
     // bukan langsung menutup Activity. Dialog Compose tetap menangani Back-nya sendiri.
     val tabBackStack = remember { mutableStateListOf<Int>() }
@@ -1925,7 +1926,7 @@ private fun HomeScreen(
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
     if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo, subReason, otherReason -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo, subReason, otherReason) })
     passwordDialogMode?.let { mode ->
-        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy,
+        PasswordDialog(mode = mode, email = emp.email, busy = securityBusy, message = securityMsg,
             onSubmit = { current, newPw, onDone -> scope.launch {
                 securityBusy = true
                 try {

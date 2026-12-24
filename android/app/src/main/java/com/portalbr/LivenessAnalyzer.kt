@@ -91,6 +91,7 @@ class LivenessAnalyzer(
         }
         val f = faces[0]
         val crop = engine.crop(bmp, f.boundingBox, 0.2f)
+        var keepCrop = false
         try {
             val luma = engine.luma(crop)
             val ratio = f.boundingBox.width().toFloat() / bmp.width
@@ -160,6 +161,7 @@ class LivenessAnalyzer(
                 // Potongan wajah sampel pertama dipertahankan untuk dikirim ke
                 // server agar server dapat memverifikasi ulang embedding (KR-01).
                 firstCrop = crop
+                keepCrop = true
             }
             spoofs += spoof
             embs += embedding
@@ -177,7 +179,7 @@ class LivenessAnalyzer(
             }
             return retained
         } finally {
-            if (!keepBmp && !crop.isRecycled) crop.recycle()
+            if (!keepCrop && !crop.isRecycled) crop.recycle()
         }
     }
 
