@@ -174,11 +174,6 @@ private fun AppRoot(activity: Activity) {
     var ktpImage by remember { mutableStateOf<Bitmap?>(null) }
     var ktpBusy by remember { mutableStateOf(false) }
     var ktpWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showAttendanceCorrection by remember { mutableStateOf(false) }
-    var correctionDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
-    var correctionType by remember { mutableStateOf("masuk") }
-    var correctionTime by remember { mutableStateOf("") }
-    var correctionReason by remember { mutableStateOf("") }
 
     fun onKtpPicked(bmp: Bitmap) = scope.launch {
         ktpBusy = true
@@ -559,7 +554,12 @@ private fun AppRoot(activity: Activity) {
                         uploadedAttachmentFileId?.let { fileId -> runCatching { Repo.cleanupUnreferencedPhoto(fileId) } }
                         notice = "Pengajuan gagal dikirim: ${e.message}"
                     } finally { busy = false }
-                } }, onLogout = { signOut() })
+                } },
+                onCorrection = { date, type, time, reason ->
+                    Repo.requestAttendanceCorrection(date, type, time, reason)
+                    loadHome(s.emp)
+                },
+                onLogout = { signOut() })
         }
         if (busy) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         SnackbarHost(
@@ -756,9 +756,19 @@ private fun HomeScreen(
     emp: Employee, officeConfig: OfficeConfig, today: DocumentSnapshot?, history: List<DayRecord>,
     permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: DocumentSnapshot?,
     onIn: () -> Unit, onOut: () -> Unit, onStartOvertime: (String, String) -> Unit,
-    onRequest: (String, String, String, String, String?, ByteArray?) -> Unit, onLogout: () -> Unit
+    onRequest: (String, String, String, String, String?, ByteArray?) -> Unit,
+    onCorrection: suspend (String, String, String, String) -> Unit,
+    onLogout: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val correctionScope = rememberCoroutineScope()
+    var showAttendanceCorrection by remember { mutableStateOf(false) }
+    var correctionDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
+    var correctionType by remember { mutableStateOf("masuk") }
+    var correctionTime by remember { mutableStateOf("") }
+    var correctionReason by remember { mutableStateOf("") }
+    var correctionBusy by remember { mutableStateOf(false) }
+    var correctionMessage by remember { mutableStateOf<String?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var privateMasterPhotoUrl by remember(emp.masterPhoto) { mutableStateOf<String?>(null) }
     LaunchedEffect(emp.uid, emp.masterPhoto) {
@@ -1046,21 +1056,26 @@ private fun HomeScreen(
                                 OutlinedTextField(value = correctionTime, onValueChange = { correctionTime = it }, label = { Text("Jam yang benar (HH:mm)") }, singleLine = true)
                                 OutlinedTextField(value = correctionReason, onValueChange = { correctionReason = it }, label = { Text("Alasan koreksi") }, minLines = 2)
                                 Text("Waktu asli tetap disimpan. Perubahan hanya berlaku setelah disetujui HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                correctionMessage?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318)) }
                             } },
                             confirmButton = { TextButton(onClick = {
-                                scope.launch {
-                                    busy = true
+                                correctionScope.launch {
+                                    correctionBusy = true
+                                    correctionMessage = null
                                     try {
-                                        Repo.requestAttendanceCorrection(correctionDate.trim(), correctionType, correctionTime.trim(), correctionReason.trim())
+                                        onCorrection(correctionDate.trim(), correctionType, correctionTime.trim(), correctionReason.trim())
                                         showAttendanceCorrection = false
-                                        correctionTime = ""; correctionReason = ""
-                                        notice = "Pengajuan koreksi berhasil dikirim dan menunggu persetujuan HR."
-                                        loadHome(emp)
-                                    } catch (e: Exception) { notice = "Pengajuan koreksi gagal: ${e.message}" }
-                                    finally { busy = false }
+                                        correctionMessage = "Pengajuan koreksi berhasil dikirim dan menunggu persetujuan HR."
+                                        correctionTime = ""
+                                        correctionReason = ""
+                                    } catch (e: Exception) {
+                                        correctionMessage = "Pengajuan koreksi gagal: ${e.message}"
+                                    } finally { correctionBusy = false }
                                 }
-                            }, enabled = !busy && correctionTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) && correctionReason.isNotBlank()) { Text(if (busy) "Mengirim…" else "Kirim") } },
+                            }, enabled = !correctionBusy && correctionDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && correctionTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) && correctionReason.isNotBlank()) { Text(if (correctionBusy) "Mengirim…" else "Kirim") } },
                             dismissButton = { TextButton(onClick = { showAttendanceCorrection = false }) { Text("Batal") } })
+                    } else {
+                        correctionMessage?.let { Text(it, color = Teal) }
                     }
                     if (inTs != null && outTs == null) {
                         Text("Anda belum absen pulang", color = androidx.compose.ui.graphics.Color(0xFF9A6700), fontWeight = FontWeight.Bold,
@@ -1195,7 +1210,7 @@ private fun HomeScreen(
                     notices.forEach { n ->
                         val nid = noticeId(n)
                         val isUnread = n["read"] != true
-                        Card(Modifier.fillMaxWidth().clickable { selectedNotice = n; if (isUnread && nid.isNotBlank()) { notices = notices.map { if (noticeId(it) == nid) it + ("read" to true) else it }; scope.launch { runCatching { Repo.markNotificationRead(nid) }.onFailure { noticeStatus = "Gagal menyimpan status baca ke server: ${it.message}" } } } }, colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, if (isUnread) Teal else Line)) {
+                        Card(Modifier.fillMaxWidth().clickable { selectedNotice = n; if (isUnread && nid.isNotBlank()) { notices = notices.map { if (noticeId(it) == nid) it + ("read" to true) else it }; gpsScope.launch { runCatching { Repo.markNotificationRead(nid) }.onFailure { noticeStatus = "Gagal menyimpan status baca ke server: ${it.message}" } } } }, colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, if (isUnread) Teal else Line)) {
                             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (isUnread) Box(Modifier.padding(top = 5.dp).size(9.dp).background(Teal, androidx.compose.foundation.shape.CircleShape))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1205,7 +1220,8 @@ private fun HomeScreen(
                                 }
                             }
                         }
-                    }                    Text("Surat peringatan", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+                    Text("Surat peringatan", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (warningLetters.isEmpty()) Text("Tidak ada surat peringatan.", color = Muted)
                     warningLetters.forEach { sp ->
                         val revoked = sp["status"].toString() == "retracted"
