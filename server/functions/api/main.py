@@ -1,5 +1,5 @@
 import base64, hashlib, json, os, re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from appwrite.client import Client
 from appwrite.exception import AppwriteException
 from appwrite.input_file import InputFile
@@ -460,6 +460,9 @@ def main(context):
             if not emp or emp.get('status') != 'active':
                 return res.json({'error': 'Hanya karyawan aktif yang dapat menghubungi HR.'}, 403)
             category = str(d.get('category') or 'Lainnya').strip()[:40]
+            request_date = str(d.get('requestDate') or waktu_wib().date().isoformat()).strip()[:10]
+            try: date.fromisoformat(request_date)
+            except Exception: raise ValueError('Tanggal pengajuan tidak valid.')
             subject = str(d.get('subject') or '').strip()
             body = str(d.get('message') or '').strip()
             if not subject or not body: raise ValueError('Subjek dan isi pesan wajib diisi.')
@@ -469,7 +472,7 @@ def main(context):
             mid = 'hm' + uuid.uuid4().hex[:30]
             conv = {'uid': uid, 'employeeName': str(emp.get('name') or 'Karyawan')[:128],
                     'position': str(emp.get('position') or '')[:128], 'division': str(emp.get('division') or emp.get('workArea') or '')[:128],
-                    'category': category, 'subject': subject, 'status': 'new', 'createdAt': now,
+                    'category': category, 'subject': subject, 'requestDate': request_date, 'status': 'new', 'createdAt': now,
                     'updatedAt': now, 'lastMessageAt': now, 'lastSender': 'employee',
                     'unreadForHr': True, 'unreadForEmployee': False, 'messageCount': 1, 'messageIds': [mid]}
             dok_put(db, cid, conv)

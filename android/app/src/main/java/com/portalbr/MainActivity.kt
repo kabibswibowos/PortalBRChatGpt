@@ -837,7 +837,6 @@ private fun HomeScreen(
     var showAbsence by remember { mutableStateOf(false) }
     var showOvertime by remember { mutableStateOf(false) }
     var showCalendar by remember { mutableStateOf(false) }
-    var showHelpCenter by remember { mutableStateOf(false) }
     var overtimeReason by remember { mutableStateOf("") }
     val scheduleDate = LocalDate.now(Config.ZONE)
     val effectiveWorkEnd = WorkSchedule.endTime(scheduleDate, emp.workEnd, emp.shiftLabel)
@@ -1065,7 +1064,7 @@ private fun HomeScreen(
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
+            if (selectedTab != 9) NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
                 NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 },
                     icon = { Text("⌂", style = MaterialTheme.typography.titleLarge) }, label = { Text("Beranda") })
                 NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 },
@@ -1123,7 +1122,7 @@ private fun HomeScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             TextButton(onClick = { showCalendar = true }) { Text("▦ KALENDER", color = Teal, fontWeight = FontWeight.Bold) }
-                            TextButton(onClick = { showHelpCenter = true }) { Text("♧ BANTUAN", color = Teal, fontWeight = FontWeight.Bold) }
+                            TextButton(onClick = { selectedTab = 9 }) { Text("♧ BANTUAN", color = Teal, fontWeight = FontWeight.Bold) }
                         }
                     }
                     Text(
@@ -1155,40 +1154,6 @@ private fun HomeScreen(
                         }
                     }
                     OutlinedButton(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("PENGAJUAN IZIN", fontWeight = FontWeight.Bold) }
-                    OutlinedButton(onClick = { showAttendanceCorrection = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("KOREKSI ABSENSI", fontWeight = FontWeight.Bold) }
-                    if (showAttendanceCorrection) {
-                        AlertDialog(onDismissRequest = { showAttendanceCorrection = false },
-                            title = { Text("Pengajuan Koreksi Absensi", color = Navy, fontWeight = FontWeight.Bold) },
-                            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = correctionDate, onValueChange = { correctionDate = it }, label = { Text("Tanggal (YYYY-MM-DD)") }, singleLine = true)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(selected = correctionType == "masuk", onClick = { correctionType = "masuk" }, label = { Text("Absen masuk") })
-                                    FilterChip(selected = correctionType == "pulang", onClick = { correctionType = "pulang" }, label = { Text("Absen pulang") })
-                                }
-                                OutlinedTextField(value = correctionTime, onValueChange = { correctionTime = it }, label = { Text("Jam yang benar (HH:mm)") }, singleLine = true)
-                                OutlinedTextField(value = correctionReason, onValueChange = { correctionReason = it }, label = { Text("Alasan koreksi") }, minLines = 2)
-                                Text("Waktu asli tetap disimpan. Perubahan hanya berlaku setelah disetujui HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                correctionMessage?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318)) }
-                            } },
-                            confirmButton = { TextButton(onClick = {
-                                correctionScope.launch {
-                                    correctionBusy = true
-                                    correctionMessage = null
-                                    try {
-                                        onCorrection(correctionDate.trim(), correctionType, correctionTime.trim(), correctionReason.trim())
-                                        showAttendanceCorrection = false
-                                        correctionMessage = "Pengajuan koreksi berhasil dikirim dan menunggu persetujuan HR."
-                                        correctionTime = ""
-                                        correctionReason = ""
-                                    } catch (e: Exception) {
-                                        correctionMessage = "Pengajuan koreksi gagal: ${e.message}"
-                                    } finally { correctionBusy = false }
-                                }
-                            }, enabled = !correctionBusy && correctionDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && correctionTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) && correctionReason.isNotBlank()) { Text(if (correctionBusy) "Mengirim…" else "Kirim") } },
-                            dismissButton = { TextButton(onClick = { showAttendanceCorrection = false }) { Text("Batal") } })
-                    } else {
-                        correctionMessage?.let { Text(it, color = Teal) }
-                    }
                     if (inTs != null && outTs == null) {
                         Text("Anda belum absen pulang", color = androidx.compose.ui.graphics.Color(0xFF9A6700), fontWeight = FontWeight.Bold,
                             modifier = Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFFFFF7E8), androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp))
@@ -1385,6 +1350,7 @@ private fun HomeScreen(
                     }
 
                 }
+                9 -> HelpCenterPage(onBack = { selectedTab = 0 })
                 6 -> {
                     BrandHeader("PENGATURAN APLIKASI")
                     Text("Pengaturan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -1411,6 +1377,14 @@ private fun HomeScreen(
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Atur kanal notifikasi Android") }
                             Text("Pemberitahuan perusahaan, keputusan HR, dan keamanan akun memiliki kanal terpisah. Anda dapat mengatur kanalnya melalui pengaturan Android.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                        Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("KOREKSI ABSENSI", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text("Ajukan perubahan jam masuk atau pulang jika terdapat kesalahan atau lupa melakukan absensi. Pengajuan menunggu persetujuan HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { showAttendanceCorrection = true }, modifier = Modifier.fillMaxWidth()) { Text("Ajukan Koreksi Absensi") }
+                            correctionMessage?.let { Text(it, color = Teal, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -1596,7 +1570,39 @@ private fun HomeScreen(
         }
     }
     }
-    if (showHelpCenter) HelpCenterDialog(onDismiss = { showHelpCenter = false })
+                    if (showAttendanceCorrection) {
+                        AlertDialog(onDismissRequest = { showAttendanceCorrection = false },
+                            title = { Text("Pengajuan Koreksi Absensi", color = Navy, fontWeight = FontWeight.Bold) },
+                            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = correctionDate, onValueChange = { correctionDate = it }, label = { Text("Tanggal (YYYY-MM-DD)") }, singleLine = true)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = correctionType == "masuk", onClick = { correctionType = "masuk" }, label = { Text("Absen masuk") })
+                                    FilterChip(selected = correctionType == "pulang", onClick = { correctionType = "pulang" }, label = { Text("Absen pulang") })
+                                }
+                                OutlinedTextField(value = correctionTime, onValueChange = { correctionTime = it }, label = { Text("Jam yang benar (HH:mm)") }, singleLine = true)
+                                OutlinedTextField(value = correctionReason, onValueChange = { correctionReason = it }, label = { Text("Alasan koreksi") }, minLines = 2)
+                                Text("Waktu asli tetap disimpan. Perubahan hanya berlaku setelah disetujui HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                correctionMessage?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318)) }
+                            } },
+                            confirmButton = { TextButton(onClick = {
+                                correctionScope.launch {
+                                    correctionBusy = true
+                                    correctionMessage = null
+                                    try {
+                                        onCorrection(correctionDate.trim(), correctionType, correctionTime.trim(), correctionReason.trim())
+                                        showAttendanceCorrection = false
+                                        correctionMessage = "Pengajuan koreksi berhasil dikirim dan menunggu persetujuan HR."
+                                        correctionTime = ""
+                                        correctionReason = ""
+                                    } catch (e: Exception) {
+                                        correctionMessage = "Pengajuan koreksi gagal: ${e.message}"
+                                    } finally { correctionBusy = false }
+                                }
+                            }, enabled = !correctionBusy && correctionDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && correctionTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) && correctionReason.isNotBlank()) { Text(if (correctionBusy) "Mengirim…" else "Kirim") } },
+                            dismissButton = { TextButton(onClick = { showAttendanceCorrection = false }) { Text("Batal") } })
+                    } else {
+                        correctionMessage?.let { Text(it, color = Teal) }
+                    }
     if (showCalendar) AlertDialog(
         onDismissRequest = { showCalendar = false },
         title = { Text("Kalender Kehadiran", color = Navy, fontWeight = FontWeight.Bold) },
@@ -1642,12 +1648,15 @@ private fun helpStatusLabel(status: String?): String = when (status) {
     else -> "Menunggu HR"
 }
 
-@Composable private fun HelpCenterDialog(onDismiss: () -> Unit) {
+@Composable private fun HelpCenterPage(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var conversations by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var selected by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var messages by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var category by remember { mutableStateOf("Kendala aplikasi") }
+    var requestDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
+    var categoryExpanded by remember { mutableStateOf(false) }
     var subject by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf("") }
@@ -1664,15 +1673,13 @@ private fun helpStatusLabel(status: String?): String = when (status) {
         }
     }
     LaunchedEffect(Unit) { refresh() }
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(Modifier.fillMaxWidth().heightIn(max = 680.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), color = Warm) {
-            Column(Modifier.fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(onClick = onBack) { Text("‹ Kembali") }
                     Column {
                         Text("PUSAT BANTUAN", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                         Text("Komunikasi dengan HR", color = Navy, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
                     }
-                    TextButton(onClick = onDismiss) { Text("Tutup") }
                 }
                 error?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318), style = MaterialTheme.typography.bodySmall) }
                 if (selected != null) {
@@ -1705,21 +1712,30 @@ private fun helpStatusLabel(status: String?): String = when (status) {
                         Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) { Text("Buat Pesan") }
                     }
                     if (creating) {
+                        OutlinedTextField(value = requestDate, onValueChange = { }, label = { Text("Tanggal") }, modifier = Modifier.fillMaxWidth().clickable {
+                            val d = runCatching { LocalDate.parse(requestDate) }.getOrDefault(LocalDate.now(Config.ZONE))
+                            DatePickerDialog(ctx, { _, y, m, day -> requestDate = LocalDate.of(y, m + 1, day).toString() }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+                        }, readOnly = true, singleLine = true, trailingIcon = { Text("▦", color = Teal) })
                         Text("Kategori", color = Muted, style = MaterialTheme.typography.labelMedium)
-                        categories.forEach { item ->
-                            FilterChip(selected = category == item, onClick = { category = item }, label = { Text(item) })
+                        Box(Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { categoryExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text(category, modifier = Modifier.weight(1f)); Text("▾")
+                            }
+                            DropdownMenu(expanded = categoryExpanded, onDismissRequest = { categoryExpanded = false }) {
+                                categories.forEach { item -> DropdownMenuItem(text = { Text(item) }, onClick = { category = item; categoryExpanded = false }) }
+                            }
                         }
-                        OutlinedTextField(value = subject, onValueChange = { if (it.length <= 120) subject = it }, label = { Text("Subjek") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        OutlinedTextField(value = body, onValueChange = { if (it.length <= 4000) body = it }, label = { Text("Jelaskan kebutuhan atau keluhan") }, modifier = Modifier.fillMaxWidth(), minLines = 4)
+                        OutlinedTextField(value = subject, onValueChange = { if (it.length <= 120) subject = it }, label = { Text("Judul") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(value = body, onValueChange = { if (it.length <= 4000) body = it }, label = { Text("Pesan") }, modifier = Modifier.fillMaxWidth(), minLines = 6)
                         Button(onClick = {
                             val s = subject.trim(); val b = body.trim()
                             if (s.isNotBlank() && b.isNotBlank()) scope.launch {
                                 busy = true
-                                try { Repo.helpCreate(category, s, b); subject = ""; body = ""; creating = false; refresh(); error = "Pesan berhasil dikirim ke HR." }
+                                try { Repo.helpCreate(category, s, b, requestDate); subject = ""; body = ""; creating = false; refresh(); error = "Pesan berhasil dikirim ke HR." }
                                 catch (e: Exception) { error = e.message ?: "Pesan gagal dikirim." }
                                 finally { busy = false }
                             }
-                        }, enabled = !busy && subject.isNotBlank() && body.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Mengirim…" else "Kirim ke HR") }
+                        }, enabled = !busy && subject.isNotBlank() && body.isNotBlank() && requestDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}")), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Mengirim…" else "Kirim ke HR") }
                     } else {
                         if (busy && conversations.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
                         if (conversations.isEmpty() && !busy) Text("Belum ada percakapan. Tekan Buat Pesan untuk menghubungi HR.", color = Muted)
@@ -1732,7 +1748,7 @@ private fun helpStatusLabel(status: String?): String = when (status) {
                                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(conv["subject"]?.toString().orEmpty(), color = Navy, fontWeight = FontWeight.Bold)
-                                        Text("${conv["category"] ?: "Lainnya"} · ${helpStatusLabel(conv["status"]?.toString())}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                        Text("${conv["requestDate"] ?: conv["createdAt"]?.toString()?.take(10) ?: "—"} · ${conv["category"] ?: "Lainnya"} · ${helpStatusLabel(conv["status"]?.toString())}", color = Muted, style = MaterialTheme.typography.bodySmall)
                                     }
                                     if (conv["unreadForEmployee"] == true) Badge { Text("Baru") }
                                 }
@@ -1741,8 +1757,6 @@ private fun helpStatusLabel(status: String?): String = when (status) {
                     }
                 }
             }
-        }
-    }
 }
 
 @Composable private fun SummaryChip(label: String, value: String, modifier: Modifier = Modifier) {

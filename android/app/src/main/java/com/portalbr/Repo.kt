@@ -105,8 +105,8 @@ object Repo {
         return jsonMap(o)
     }
 
-    suspend fun helpCreate(category: String, subject: String, message: String): Map<String, Any?> {
-        val o = Api.call("help_create", JSONObject().put("category", category).put("subject", subject).put("message", message))
+    suspend fun helpCreate(category: String, subject: String, message: String, requestDate: String): Map<String, Any?> {
+        val o = Api.call("help_create", JSONObject().put("category", category).put("subject", subject).put("message", message).put("requestDate", requestDate))
         return o.optJSONObject("conversation")?.let { jsonMap(it) } ?: emptyMap()
     }
 
