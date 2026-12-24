@@ -12,8 +12,16 @@ android {
         applicationId = "com.portalbr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.4.15"
+        versionCode = 28
+        versionName = "1.4.17.1"
+        fun buildConfigString(name: String): String {
+            val value = System.getenv(name).orEmpty()
+            return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        }
+        buildConfigField("String", "FCM_API_KEY", buildConfigString("BELGINDO_FCM_API_KEY"))
+        buildConfigField("String", "FCM_APP_ID", buildConfigString("BELGINDO_FCM_APP_ID"))
+        buildConfigField("String", "FCM_PROJECT_ID", buildConfigString("BELGINDO_FCM_PROJECT_ID"))
+        buildConfigField("String", "FCM_SENDER_ID", buildConfigString("BELGINDO_FCM_SENDER_ID"))
     }
 
     val ksFile = System.getenv("KEYSTORE_FILE")
@@ -58,6 +66,10 @@ android {
 }
 
 dependencies {
+    // Firebase Cloud Messaging (Firebase hanya sebagai kanal push)
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
+
     // Appwrite
     implementation("io.appwrite:sdk-for-android:11.4.0")
 

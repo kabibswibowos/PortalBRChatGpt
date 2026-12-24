@@ -245,11 +245,35 @@ def overtime_rows(db, uid=None, limit=100):
         raise
 
 
+def terapkan_koreksi_absen(db, uid, rows):
+    """Project waktu efektif ke riwayat tanpa mengubah kolom waktu mentah absensi."""
+    try:
+        logs = db.list_rows('belgindo', 'audit_log', [Query.equal('targetUid', [uid]),
+            Query.equal('action', ['attendance_correction_requested']), Query.order_desc('$createdAt'), Query.limit(250)]).to_dict().get('rows', [])
+    except AppwriteException as e:
+        if e.code == 404: return rows
+        raise
+    reviews = dok_get(db, 'attendance_correction_reviews', {})
+    approved = {}
+    for item in logs:
+        meta = lj(rowdata(item).get('meta'), {})
+        review = reviews.get(item.get('$id'), {})
+        if review.get('status') == 'approved':
+            approved[(meta.get('date'), meta.get('type'))] = review.get('correctedTime')
+    out = []
+    for source in rows:
+        x = dict(source)
+        effective = approved.get((x.get('tanggal'), x.get('jenis')))
+        if effective and menit(effective) is not None:
+            x['originalWaktu'] = x.get('waktu')
+            x['waktu'] = f"{x.get('tanggal')}T{effective}:00+07:00"
+            x['correctionStatus'] = 'approved'
+        out.append(x)
+    return out
+
 def main(context):
     req, res = context.req, context.res
     uid = req.headers.get('x-appwrite-user-id')   # diisi server Appwrite
-    if not uid:
-        return res.json({'error': 'Harus login'}, 401)
     c = Client()
     c.set_endpoint(os.environ['APPWRITE_FUNCTION_API_ENDPOINT'])
     c.set_project(os.environ['APPWRITE_FUNCTION_PROJECT_ID'])
@@ -269,6 +293,18 @@ def main(context):
             'hapus_lampiran': 'bersihkan', 'delete_upload': 'bersihkan'
         }
         aksi = aliases.get(incoming, incoming)
+        # Probe health hanya mengembalikan status layanan, tanpa data karyawan/PII.
+        if aksi == 'health':
+            try:
+                db.list_rows('belgindo', 'dok', [Query.limit(1)]).to_dict()
+                return res.json({'ok': True, 'service': 'api', 'database': 'ok',
+                    'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+            except Exception as e:
+                context.error('health database probe failed: ' + type(e).__name__)
+                return res.json({'ok': False, 'service': 'api', 'database': 'error',
+                    'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds')}, 503)
+        if not uid:
+            return res.json({'error': 'Harus login'}, 401)
         if incoming == 'absen_masuk': d['type'] = 'checkIn'
         elif incoming == 'absen_pulang': d['type'] = 'checkOut'
         if aksi == 'konfirmasi' and 'jawaban' not in d: d['jawaban'] = d.get('response')
@@ -278,6 +314,94 @@ def main(context):
         except AppwriteException as e:
             if e.code != 404: raise
             row = None
+
+        # Koreksi absensi: permintaan karyawan dan keputusan HR disimpan sebagai
+        # audit append-only. Waktu absensi mentah tidak pernah ditimpa.
+        if aksi == 'ajukan_koreksi_absen':
+            if not row or rowdata(row).get('status') != 'active':
+                return res.json({'error': 'Hanya karyawan aktif yang dapat mengajukan koreksi.'}, 403)
+            tanggal = valid_tanggal(d.get('date')).isoformat()
+            jenis = str(d.get('type') or '')
+            jam = str(d.get('requestedTime') or '')
+            alasan = str(d.get('reason') or '').strip()
+            if jenis not in ('masuk', 'pulang') or menit(jam) is None or not alasan or len(alasan) > 512:
+                return res.json({'error': 'Jenis, jam koreksi, dan alasan wajib diisi dengan benar.'}, 400)
+            existing = audit_rows_for_user(db, uid, 250)
+            reviews = dok_get(db, 'attendance_correction_reviews', {})
+            for a in existing:
+                if a.get('action') == 'attendance_correction_requested':
+                    m = lj(a.get('meta'), {})
+                    if m.get('date') == tanggal and m.get('type') == jenis and reviews.get(a.get('$id'), {}).get('status', 'pending') == 'pending':
+                        return res.json({'error': 'Masih ada pengajuan koreksi untuk jenis absensi dan tanggal tersebut.'}, 409)
+            raw_rows = db.list_rows('belgindo', 'absensi', [Query.equal('uid', [uid]), Query.equal('tanggal', [tanggal]), Query.equal('jenis', [jenis]), Query.limit(1)]).to_dict().get('rows', [])
+            if not raw_rows:
+                return res.json({'error': 'Catatan absensi asli tidak ditemukan.'}, 404)
+            original = str(rowdata(raw_rows[0]).get('waktu') or '')
+            emp = rowdata(row)
+            rid = 'a' + uuid.uuid4().hex[:31]
+            meta = {'date': tanggal, 'type': jenis, 'originalTime': original, 'requestedTime': jam,
+                    'reason': alasan, 'status': 'pending'}
+            db.create_row('belgindo', 'audit_log', rid, {'actor': uid, 'actorName': str(emp.get('name') or '')[:128],
+                'action': 'attendance_correction_requested', 'targetUid': uid, 'fromValue': original[:256],
+                'toValue': jam, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                'meta': json.dumps(meta, ensure_ascii=False)[:1000]})
+            return res.json({'ok': True, 'id': rid, 'status': 'pending', 'originalTime': original, 'requestedTime': jam})
+
+        if aksi in ('riwayat_koreksi_absen', 'hr_koreksi_absen_list', 'hr_koreksi_absen_review'):
+            try:
+                auth_user = Users(c).get(uid).to_dict()
+            except Exception:
+                auth_user = {}
+            hr_email = str(kantor(db).get('hrContact') or '').strip().lower()
+            is_hr = bool(hr_email and str(auth_user.get('email') or '').strip().lower() == hr_email)
+            if aksi.startswith('hr_') and not is_hr:
+                return res.json({'error': 'Aksi ini khusus akun HR yang terdaftar.'}, 403)
+            reviews = dok_get(db, 'attendance_correction_reviews', {})
+            if aksi == 'hr_koreksi_absen_review':
+                rid = str(d.get('requestId') or '')
+                decision = str(d.get('decision') or '')
+                corrected = str(d.get('correctedTime') or '')
+                reason_hr = str(d.get('hrReason') or '').strip()
+                if not re.fullmatch(r'a[0-9a-f]{31}', rid) or decision not in ('approved', 'rejected'):
+                    return res.json({'error': 'ID atau keputusan koreksi tidak valid.'}, 400)
+                request = rowdata(db.get_row('belgindo', 'audit_log', rid).to_dict())
+                if request.get('action') != 'attendance_correction_requested':
+                    return res.json({'error': 'Pengajuan koreksi tidak ditemukan.'}, 404)
+                if reviews.get(rid, {}).get('status', 'pending') != 'pending':
+                    return res.json({'error': 'Pengajuan sudah diproses.'}, 409)
+                meta = lj(request.get('meta'), {})
+                if decision == 'approved' and menit(corrected) is None:
+                    return res.json({'error': 'Jam koreksi harus berformat HH:mm.'}, 400)
+                result = {'status': decision, 'correctedTime': corrected if decision == 'approved' else '',
+                          'reviewedBy': uid, 'reviewedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                          'hrReason': reason_hr[:512]}
+                reviews[rid] = result
+                dok_put(db, 'attendance_correction_reviews', reviews)
+                db.create_row('belgindo', 'audit_log', 'a' + uuid.uuid4().hex[:31], {
+                    'actor': uid, 'actorName': str(auth_user.get('name') or auth_user.get('email') or 'HR')[:128],
+                    'action': 'attendance_correction_' + decision, 'targetUid': request.get('targetUid') or '',
+                    'fromValue': str(meta.get('originalTime') or '')[:256],
+                    'toValue': corrected if decision == 'approved' else 'rejected',
+                    'at': result['reviewedAt'], 'meta': json.dumps({'requestId': rid, **result, 'date': meta.get('date'), 'type': meta.get('type')}, ensure_ascii=False)[:1000]})
+                return res.json({'ok': True, **result})
+            if aksi == 'riwayat_koreksi_absen':
+                rows = audit_rows_for_user(db, uid, 250)
+            else:
+                try:
+                    result = db.list_rows('belgindo', 'audit_log', [Query.equal('action', ['attendance_correction_requested']), Query.order_desc('$createdAt'), Query.limit(250)]).to_dict()
+                    rows = [rowdata(x) | {'$id': x.get('$id')} for x in result.get('rows', [])]
+                except AppwriteException as e:
+                    if e.code == 404: rows = []
+                    else: raise
+            out = []
+            for a in rows:
+                if a.get('action') != 'attendance_correction_requested': continue
+                meta = lj(a.get('meta'), {})
+                if aksi == 'riwayat_koreksi_absen' or reviews.get(a.get('$id'), {}).get('status', 'pending') == 'pending':
+                    out.append({'id': a.get('$id'), 'uid': a.get('targetUid'), 'employeeName': a.get('actorName'),
+                        **meta, **reviews.get(a.get('$id'), {'status': 'pending'})})
+            return res.json({'rows': out})
+
         if d.get('aksi') == 'saya':
             k = kantor(db)
             rejected = dok_get(db, rejection_doc_id(uid), {})
@@ -298,12 +422,59 @@ def main(context):
                 return res.json({'rows': []})
             urut = Query.order_asc('tanggal') if tabel == 'holidays' else Query.order_desc('$createdAt')
             try:
-                hasil = db.list_rows('belgindo', tabel, [urut, Query.limit(100 if tabel == 'holidays' else 30)]).to_dict()
+                hasil = db.list_rows('belgindo', tabel, [urut, Query.limit(100 if tabel == 'holidays' else 100)]).to_dict()
             except AppwriteException as e:
                 if e.code != 404: raise
                 return res.json({'rows': []})
-            kunci = ('tanggal', 'name', 'jenis') if tabel == 'holidays' else ('judul', 'isi', 'waktu')
-            return res.json({'rows': [{k: x.get('data', x).get(k) or '' for k in kunci} for x in hasil.get('rows', [])]})
+            if tabel == 'holidays':
+                return res.json({'rows': [{k: x.get('data', x).get(k) or '' for k in ('tanggal', 'name', 'jenis')} for x in hasil.get('rows', [])]})
+            try:
+                read_result = db.list_rows('belgindo', 'notifikasi_baca', [Query.equal('uid', [uid]), Query.limit(100)]).to_dict()
+                read_ids = {str(x.get('data', x).get('notificationId') or '') for x in read_result.get('rows', [])}
+            except AppwriteException as e:
+                if e.code != 404: raise
+                read_ids = set()
+            out = []
+            for x in hasil.get('rows', []):
+                value = x.get('data', x)
+                target = str(value.get('targetUid') or '')
+                if target not in ('', uid) or value.get('status') == 'archived' or value.get('archivedAt'):
+                    continue
+                out.append({'id': x.get('$id'), 'judul': value.get('judul') or '', 'isi': value.get('isi') or '',
+                            'waktu': value.get('waktu') or '', 'kategori': value.get('kategori') or 'umum',
+                            'read': x.get('$id') in read_ids})
+            return res.json({'rows': out})
+        if d.get('aksi') == 'tandai_notifikasi_dibaca':
+            if not row: return res.json({'error': 'Akun karyawan tidak ditemukan.'}, 403)
+            notification_id = str(d.get('notificationId') or '')
+            if not re.fullmatch(r'n[0-9a-f]{24,30}', notification_id):
+                return res.json({'error': 'ID notifikasi tidak valid.'}, 400)
+            notice = rowdata(db.get_row('belgindo', 'pemberitahuan', notification_id).to_dict())
+            if str(notice.get('targetUid') or '') not in ('', uid) or notice.get('status') == 'archived' or notice.get('archivedAt'):
+                return res.json({'error': 'Notifikasi tidak ditemukan.'}, 404)
+            rid = 'nr' + hashlib.sha1(f'{uid}|{notification_id}'.encode()).hexdigest()[:29]
+            try:
+                db.create_row('belgindo', 'notifikasi_baca', rid, {'notificationId': notification_id, 'uid': uid,
+                    'readAt': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'readByName': str(rowdata(row).get('name') or '')[:128]})
+            except AppwriteException as e:
+                if e.code != 409: raise
+                # Duplikasi bukti baca dianggap idempotent; data awal tetap dipertahankan.
+            return res.json({'ok': True, 'read': True})
+        if d.get('aksi') == 'surat_peringatan_saya':
+            if not row: return res.json({'rows': []})
+            try:
+                hasil = db.list_rows('belgindo', 'surat_peringatan', [Query.equal('uid', [uid]), Query.order_desc('tanggalTerbit'), Query.limit(50)]).to_dict()
+            except AppwriteException as e:
+                if e.code == 404: return res.json({'rows': []})
+                raise
+            out = []
+            for x in hasil.get('rows', []):
+                v = x.get('data', x)
+                out.append({'id': x.get('$id'), 'jenis': v.get('jenis') or '', 'nomorSurat': v.get('nomorSurat') or '',
+                    'tanggalTerbit': v.get('tanggalTerbit') or '', 'alasan': v.get('alasan') or '',
+                    'keterangan': v.get('keterangan') or '', 'status': v.get('status') or 'issued',
+                    'retractionReason': v.get('retractionReason') or ''})
+            return res.json({'rows': out})
         if d.get('aksi') == 'konfirmasi':
             r = row.get('data', row) if row else {}
             jawab = d.get('jawaban')
@@ -494,20 +665,77 @@ def main(context):
             status_ot = 'confirmed' if keputusan in ('confirm', 'approved') else 'rejected'
             db.update_row('belgindo', 'lembur', rid_ot, {'status': status_ot, 'approvedBy': uid, 'approvedAt': datetime.now(timezone.utc).isoformat(timespec='seconds')})
             return res.json({'ok': True, 'status': status_ot})
-        if d.get('aksi') == 'register_fcm_token':
-            # FCM hanya kanal notifikasi; token tidak menjadi data utama aplikasi.
-            return res.json({'ok': True, 'stored': False})
+        if d.get('aksi') in ('register_fcm_token', 'unregister_fcm_token'):
+            # Token hanya alamat pengiriman. Identitas selalu berasal dari header Appwrite.
+            if not row or row.get('data', row).get('status') != 'active':
+                return res.json({'error': 'Hanya akun karyawan aktif yang dapat mendaftarkan perangkat.'}, 403)
+            installation_id = str(d.get('installationId') or '').strip()
+            if not re.fullmatch(r'[A-Za-z0-9_-]{16,64}', installation_id):
+                return res.json({'error': 'ID instalasi perangkat tidak valid.'}, 400)
+            device_id = 'fc' + hashlib.sha256(f'{uid}|{installation_id}'.encode()).hexdigest()[:30]
+            now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            try:
+                existing_device = db.get_row('belgindo', 'fcm_devices', device_id).to_dict()
+                existing_data = rowdata(existing_device)
+                device_exists = True
+            except AppwriteException as e:
+                if e.code != 404: raise
+                existing_data = {}
+                device_exists = False
+            if d.get('aksi') == 'unregister_fcm_token':
+                if device_exists:
+                    db.update_row('belgindo', 'fcm_devices', device_id, {
+                        'active': False, 'updatedAt': now_iso, 'lastSeenAt': now_iso
+                    })
+                    audit_create(db, uid, rowdata(row), 'fcm_device_unregistered',
+                                 {'installationId': installation_id})
+                return res.json({'ok': True, 'active': False, 'stored': bool(device_exists)})
+            token = str(d.get('token') or '').strip()
+            if not 100 <= len(token) <= 4096 or not re.fullmatch(r'[A-Za-z0-9:_-]+', token):
+                return res.json({'error': 'Token FCM tidak valid.'}, 400)
+            platform = str(d.get('platform') or 'android').lower()
+            if platform != 'android':
+                return res.json({'error': 'Platform perangkat tidak didukung.'}, 400)
+            # Satu instalasi tidak boleh tetap terdaftar pada akun lama setelah akun berganti.
+            try:
+                previous_devices = db.list_rows('belgindo', 'fcm_devices',
+                    [Query.equal('installationId', [installation_id]), Query.limit(50)]).to_dict().get('rows', [])
+            except AppwriteException as e:
+                if e.code == 404: previous_devices = []
+                else: raise
+            for previous in previous_devices:
+                previous_data = rowdata(previous)
+                previous_id = str(previous.get('$id') or '')
+                if previous_id and previous_id != device_id and previous_data.get('active'):
+                    db.update_row('belgindo', 'fcm_devices', previous_id,
+                                  {'active': False, 'updatedAt': now_iso, 'lastSeenAt': now_iso})
+            app_version = str(d.get('appVersion') or '')[:32]
+            values = {'uid': uid, 'installationId': installation_id, 'token': token,
+                      'platform': platform, 'appVersion': app_version, 'active': True,
+                      'updatedAt': now_iso, 'lastSeenAt': now_iso}
+            if device_exists:
+                values['createdAt'] = existing_data.get('createdAt') or now_iso
+                db.update_row('belgindo', 'fcm_devices', device_id, values)
+            else:
+                values['createdAt'] = now_iso
+                db.create_row('belgindo', 'fcm_devices', device_id, values)
+            audit_create(db, uid, rowdata(row), 'fcm_device_registered',
+                         {'installationId': installation_id, 'platform': platform, 'appVersion': app_version})
+            return res.json({'ok': True, 'stored': True, 'active': True})
         if d.get('aksi') in ('absen', 'hariIni', 'riwayat'):
             r = row.get('data', row) if row else None
             if d['aksi'] == 'hariIni':
                 tgl = (datetime.now(timezone.utc) + timedelta(hours=7)).strftime('%Y-%m-%d')
                 rs = db.list_rows('belgindo', 'absensi', [Query.equal('uid', [uid]), Query.equal('tanggal', [tgl]), Query.limit(4)]).to_dict()
-                return res.json({'doc': hari_doc([x.get('data', x) for x in rs.get('rows', [])]) or None})
+                raw = [x.get('data', x) for x in rs.get('rows', [])]
+                return res.json({'doc': hari_doc(terapkan_koreksi_absen(db, uid, raw)) or None})
             if d['aksi'] == 'riwayat':
                 rs = db.list_rows('belgindo', 'absensi', [Query.equal('uid', [uid]), Query.order_desc('$createdAt'), Query.limit(100)]).to_dict()
                 per = {}
-                for x in rs.get('rows', []):
-                    x = x.get('data', x); per.setdefault(x['tanggal'], []).append(x)
+                raw = [x.get('data', x) for x in rs.get('rows', [])]
+                raw = terapkan_koreksi_absen(db, uid, raw)
+                for x in raw:
+                    per.setdefault(x['tanggal'], []).append(x)
                 return res.json({'riwayat': [hari_doc(per[k]) for k in sorted(per, reverse=True)[:31]]})
             if not r or r.get('status') != 'active' or not r.get('position'):
                 return res.json({'error': 'Akun karyawan belum aktif.'}, 403)

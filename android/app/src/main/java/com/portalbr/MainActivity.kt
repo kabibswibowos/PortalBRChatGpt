@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Api.init(applicationContext)
+        PushMessaging.initialize(applicationContext)
         // Biarkan Android menangani inset sistem. Konten Compose tidak boleh menggambar
         // di bawah jam, ikon sinyal, baterai, maupun navigation bar.
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -172,6 +174,11 @@ private fun AppRoot(activity: Activity) {
     var ktpImage by remember { mutableStateOf<Bitmap?>(null) }
     var ktpBusy by remember { mutableStateOf(false) }
     var ktpWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showAttendanceCorrection by remember { mutableStateOf(false) }
+    var correctionDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
+    var correctionType by remember { mutableStateOf("masuk") }
+    var correctionTime by remember { mutableStateOf("") }
+    var correctionReason by remember { mutableStateOf("") }
 
     fun onKtpPicked(bmp: Bitmap) = scope.launch {
         ktpBusy = true
@@ -229,7 +236,7 @@ private fun AppRoot(activity: Activity) {
                     e.status == "invited" -> screen = Screen.Invited(e)
                     e.status == "face_ready" -> screen = Screen.FaceReady(e)
                     !e.active -> screen = Screen.Pending(e)
-                    else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
+                    else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); PushMessaging.sync(ctx); loadHome(e); screen = Screen.Home(e) }
                 }
             } catch (e: Exception) {
                 // Kegagalan baca server bukan kegagalan autentikasi.
@@ -254,6 +261,7 @@ private fun AppRoot(activity: Activity) {
     fun androidId() = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
 
     fun signOut() = scope.launch {
+        try { PushMessaging.unregister(ctx) } catch (_: Exception) { }
         try { Repo.signOut() } catch (_: Exception) { }
         try { CredentialManager.create(ctx).clearCredentialState(ClearCredentialStateRequest()) } catch (_: Exception) { }
         Reminders.clear(ctx); Reminders.setUid(ctx, null)
@@ -487,7 +495,18 @@ private fun AppRoot(activity: Activity) {
 
     Box(Modifier.fillMaxSize()) {
         when (val s = screen) {
-            Screen.Loading -> Centered("Memuat...", "") { CircularProgressIndicator() }
+            Screen.Loading -> Column(
+                Modifier.fillMaxSize().background(Warm).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Image(painter = painterResource(id = R.drawable.portal_br_logo), contentDescription = "Logo PT Belgindo Raya", modifier = Modifier.size(112.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                Spacer(Modifier.height(18.dp))
+                Text("Aplikasi Portal", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("PT. Belgindo Raya", color = Muted, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(22.dp))
+                CircularProgressIndicator(color = Teal)
+            }
             Screen.Login -> LoginScreen(busy = busy, onLogin = { googleSignIn() })
             Screen.Register -> RegisterForm(draft, { draft = it }, ktpImage, ktpBusy, ktpWarnings, ktpRaw, { b -> onKtpPicked(b) },
                 onSubmit = { submitRegistration() }, onLogout = { signOut() })
@@ -593,7 +612,7 @@ internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
             Box(contentAlignment = Alignment.Center) { Text("◷", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineMedium) }
         }
         Column {
-            Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            Text("Aplikasi Portal", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
             Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
         }
     }
@@ -768,7 +787,6 @@ private fun HomeScreen(
     val mandorScope = rememberCoroutineScope()
     LaunchedEffect(emp.uid, emp.isCoordinator) {
         if (emp.isCoordinator) {
-            runCatching { Repo.registerMandorNotificationToken() }
             while (true) {
                 mandorLoading = mandorRows.isEmpty()
                 try { mandorRows = Repo.mandorOvertimes(); mandorMessage = null }
@@ -790,12 +808,12 @@ private fun HomeScreen(
         }
     }
     var notices by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var correctionHistory by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var warningLetters by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var noticeStatus by remember { mutableStateOf<String?>(null) }
     var selectedNotice by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    val noticePrefs = remember(emp.uid) { ctx.getSharedPreferences("portalbr_notice_read_${emp.uid}", android.content.Context.MODE_PRIVATE) }
-    var readNoticeIds by remember(emp.uid) { mutableStateOf(noticePrefs.getStringSet("read_ids", emptySet())?.toSet() ?: emptySet()) }
-    fun noticeId(n: Map<String, Any?>): String = (n["\u0024id"] ?: n["id"] ?: "${n["waktu"]}|${n["judul"]}").toString()
-    val unreadNoticeCount = notices.count { noticeId(it) !in readNoticeIds }
+    fun noticeId(n: Map<String, Any?>): String = (n["id"] ?: n["\u0024id"] ?: "${n["waktu"]}|${n["judul"]}").toString()
+    val unreadNoticeCount = notices.count { it["read"] != true }
     var gpsBusy by remember { mutableStateOf(false) }
     var gpsDragX by remember { mutableFloatStateOf(0f) }
     var gpsDragY by remember { mutableFloatStateOf(0f) }
@@ -807,12 +825,16 @@ private fun HomeScreen(
     val gpsDragEdgePx = with(density) { 16.dp.roundToPx() }
     val gpsScope = rememberCoroutineScope()
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 3) {
+        if (selectedTab == 0 || selectedTab == 3) {
             noticeStatus = "Memuat…"
             noticeStatus = try {
                 notices = Repo.notifications()
-                if (notices.isEmpty()) "Belum ada pemberitahuan." else null
+                warningLetters = Repo.warningLetters()
+                if (notices.isEmpty() && warningLetters.isEmpty()) "Belum ada pemberitahuan atau surat peringatan." else null
             } catch (e: Exception) { "Pemberitahuan gagal dimuat: ${e.message}" }
+        }
+        if (selectedTab == 1) {
+            correctionHistory = runCatching { Repo.attendanceCorrections() }.getOrDefault(emptyList())
         }
     }
     fun refreshGps() {
@@ -1011,12 +1033,58 @@ private fun HomeScreen(
                         }
                     }
                     OutlinedButton(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("PENGAJUAN IZIN", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(onClick = { showAttendanceCorrection = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Teal), border = androidx.compose.foundation.BorderStroke(1.dp, Teal)) { Text("KOREKSI ABSENSI", fontWeight = FontWeight.Bold) }
+                    if (showAttendanceCorrection) {
+                        AlertDialog(onDismissRequest = { showAttendanceCorrection = false },
+                            title = { Text("Pengajuan Koreksi Absensi", color = Navy, fontWeight = FontWeight.Bold) },
+                            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = correctionDate, onValueChange = { correctionDate = it }, label = { Text("Tanggal (YYYY-MM-DD)") }, singleLine = true)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = correctionType == "masuk", onClick = { correctionType = "masuk" }, label = { Text("Absen masuk") })
+                                    FilterChip(selected = correctionType == "pulang", onClick = { correctionType = "pulang" }, label = { Text("Absen pulang") })
+                                }
+                                OutlinedTextField(value = correctionTime, onValueChange = { correctionTime = it }, label = { Text("Jam yang benar (HH:mm)") }, singleLine = true)
+                                OutlinedTextField(value = correctionReason, onValueChange = { correctionReason = it }, label = { Text("Alasan koreksi") }, minLines = 2)
+                                Text("Waktu asli tetap disimpan. Perubahan hanya berlaku setelah disetujui HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            } },
+                            confirmButton = { TextButton(onClick = {
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        Repo.requestAttendanceCorrection(correctionDate.trim(), correctionType, correctionTime.trim(), correctionReason.trim())
+                                        showAttendanceCorrection = false
+                                        correctionTime = ""; correctionReason = ""
+                                        notice = "Pengajuan koreksi berhasil dikirim dan menunggu persetujuan HR."
+                                        loadHome(emp)
+                                    } catch (e: Exception) { notice = "Pengajuan koreksi gagal: ${e.message}" }
+                                    finally { busy = false }
+                                }
+                            }, enabled = !busy && correctionTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) && correctionReason.isNotBlank()) { Text(if (busy) "Mengirim…" else "Kirim") } },
+                            dismissButton = { TextButton(onClick = { showAttendanceCorrection = false }) { Text("Batal") } })
+                    }
+                    if (inTs != null && outTs == null) {
+                        Text("Anda belum absen pulang", color = androidx.compose.ui.graphics.Color(0xFF9A6700), fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFFFFF7E8), androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp))
+                    }
                     if (outTs == null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = { if (inTs == null) onIn() else onOut() }, enabled = !(inTs != null && clockOutLocked), modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Teal)) {
                                 Text(if (inTs == null) "ABSEN MASUK" else "ABSEN PULANG")
                             }
                             if (afterWorkEnd) Button(onClick = { showOvertime = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFB45309))) { Text("AJUKAN LEMBUR") }
+                        }
+                    }
+                    if (notices.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color.White, androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                            .border(1.dp, Line, androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("PEMBARUAN TERBARU", color = Navy, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                            notices.take(4).forEach { n ->
+                                Column(Modifier.fillMaxWidth().background(Warm, androidx.compose.foundation.shape.RoundedCornerShape(9.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(n["judul"]?.toString().orEmpty().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = FontWeight.SemiBold)
+                                    Text(n["waktu"]?.toString().orEmpty(), color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    Text(n["isi"]?.toString().orEmpty(), color = Ink, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
                     if (emp.isCoordinator) {
@@ -1098,6 +1166,19 @@ private fun HomeScreen(
                     Text("Riwayat lembur", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (overtimes.isEmpty()) Text("Belum ada riwayat lembur.", color = Muted)
                     overtimes.forEach { o -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) { Column(Modifier.fillMaxWidth().padding(13.dp)) { Text("${o.date} · ${o.status.uppercase()}", color = Navy, fontWeight = FontWeight.Bold); Text("${o.startTime ?: "—"} → ${o.endTime ?: "berlangsung"} WIB", color = Ink); Text(o.reason, color = Muted) } } }
+                    Text("Riwayat koreksi absensi", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (correctionHistory.isEmpty()) Text("Belum ada pengajuan koreksi absensi.", color = Muted)
+                    correctionHistory.forEach { c ->
+                        Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${c["date"] ?: "—"} · ${if (c["type"] == "masuk") "Absen masuk" else "Absen pulang"}", color = Navy, fontWeight = FontWeight.Bold)
+                                Text("Asli: ${c["originalTime"] ?: "—"} · Diajukan: ${c["requestedTime"] ?: "—"}", color = Ink)
+                                Text("Status: ${c["status"] ?: "pending"}", color = if (c["status"] == "approved") Teal else Muted, fontWeight = FontWeight.SemiBold)
+                                if (c["correctedTime"]?.toString()?.isNotBlank() == true) Text("Waktu efektif: ${c["correctedTime"]}", color = Teal)
+                                Text(c["reason"]?.toString().orEmpty(), color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     Text("Riwayat pengajuan izin", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (permissions.isEmpty()) Text("Belum ada riwayat pengajuan izin.", color = Muted)
                     permissions.forEach { a -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) { Column(Modifier.fillMaxWidth().padding(13.dp)) {
@@ -1113,8 +1194,8 @@ private fun HomeScreen(
                     noticeStatus?.let { Text(it, color = Muted) }
                     notices.forEach { n ->
                         val nid = noticeId(n)
-                        val isUnread = nid !in readNoticeIds
-                        Card(Modifier.fillMaxWidth().clickable { selectedNotice = n; if (isUnread) { val updatedReadIds = readNoticeIds + nid; readNoticeIds = updatedReadIds; noticePrefs.edit().putStringSet("read_ids", updatedReadIds).apply() } }, colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, if (isUnread) Teal else Line)) {
+                        val isUnread = n["read"] != true
+                        Card(Modifier.fillMaxWidth().clickable { selectedNotice = n; if (isUnread && nid.isNotBlank()) { notices = notices.map { if (noticeId(it) == nid) it + ("read" to true) else it }; scope.launch { runCatching { Repo.markNotificationRead(nid) }.onFailure { noticeStatus = "Gagal menyimpan status baca ke server: ${it.message}" } } } }, colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, if (isUnread) Teal else Line)) {
                             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (isUnread) Box(Modifier.padding(top = 5.dp).size(9.dp).background(Teal, androidx.compose.foundation.shape.CircleShape))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1124,7 +1205,22 @@ private fun HomeScreen(
                                 }
                             }
                         }
+                    }                    Text("Surat peringatan", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (warningLetters.isEmpty()) Text("Tidak ada surat peringatan.", color = Muted)
+                    warningLetters.forEach { sp ->
+                        val revoked = sp["status"].toString() == "retracted"
+                        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, if (revoked) Line else androidx.compose.ui.graphics.Color(0xFFB7791F))) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("${sp["jenis"] ?: "SP"} · ${sp["nomorSurat"] ?: "—"}", color = Navy, fontWeight = FontWeight.Bold)
+                                Text("Tanggal terbit: ${sp["tanggalTerbit"] ?: "—"}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text(if (revoked) "STATUS: DICABUT" else "STATUS: DITERBITKAN", color = if (revoked) Muted else androidx.compose.ui.graphics.Color(0xFF9A6700), fontWeight = FontWeight.SemiBold)
+                                Text(sp["alasan"].toString(), color = Ink)
+                                sp["keterangan"].toString().takeIf { it.isNotBlank() }?.let { Text(it, color = Muted) }
+                                if (revoked) Text("Alasan pencabutan: ${sp["retractionReason"] ?: "—"}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
+
                 }
                 6 -> {
                     BrandHeader("PENGATURAN APLIKASI")

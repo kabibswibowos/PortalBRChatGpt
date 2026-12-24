@@ -14,3 +14,17 @@ Penting:
 - Pastikan bucket Storage `berkas` privat (tanpa izin baca publik). Semua operasi data dilakukan melalui Function server atau HR Desktop dengan API key.
 - Jangan masukkan API key ke APK.
 - Skrip skema mempertahankan konfigurasi dok/office yang sudah ada.
+
+1.4.17 Checkpoint 1 — FCM device registry:
+- Tambah tabel fcm_devices melalui tambah_skema_appwrite.py.
+- Function api mendukung register_fcm_token dan unregister_fcm_token.
+- UID selalu berasal dari header identitas Appwrite; jangan kirim/percaya UID dari body.
+- Token hanya alamat pengiriman push, bukan bukti login atau identitas.
+- Checkpoint ini belum mengirim push; pengiriman FCM masuk Checkpoint 2.
+
+
+Backup/restore 1.4.17:
+- Instal dependensi dengan py -3 -m pip install -r requirements-backup.txt.
+- Simpan password backup melalui py -3 set_backup_password.py (Windows Credential Manager).
+- Jalankan backup_appwrite.py untuk backup terenkripsi; setup_backup_task.ps1 membuat jadwal harian 02:00.
+- Restore hanya ke database/bucket kosong; baca BACKUP_RESTORE.md sebelum menjalankan.

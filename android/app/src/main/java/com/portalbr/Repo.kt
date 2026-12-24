@@ -1,6 +1,8 @@
 package com.portalbr
 
 import android.util.Base64
+import android.content.Context
+import java.util.UUID
 import io.appwrite.enums.OAuthProvider
 import io.appwrite.exceptions.AppwriteException
 import org.json.JSONArray
@@ -9,7 +11,6 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
-import java.util.UUID
 
 object Repo {
     class AppUser(val uid: String, val email: String?, val displayName: String?)
@@ -30,6 +31,30 @@ object Repo {
     }
 
     suspend fun signOut() { try { Api.account.deleteSession("current") } finally { user = null } }
+
+    private fun fcmInstallationId(context: Context): String {
+        val prefs = context.getSharedPreferences("belgindo_push", Context.MODE_PRIVATE)
+        val existing = prefs.getString("installation_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("installation_id", created).apply()
+        return created
+    }
+
+    suspend fun registerFcmToken(context: Context, token: String) {
+        val installationId = fcmInstallationId(context)
+        Api.call("register_fcm_token", JSONObject().put("installationId", installationId)
+            .put("token", token).put("platform", "android").put("appVersion", BuildConfig.VERSION_NAME))
+        context.getSharedPreferences("belgindo_push", Context.MODE_PRIVATE).edit()
+            .putString("registered_token", token).apply()
+    }
+
+    suspend fun unregisterFcmToken(context: Context) {
+        val installationId = fcmInstallationId(context)
+        Api.call("unregister_fcm_token", JSONObject().put("installationId", installationId))
+        context.getSharedPreferences("belgindo_push", Context.MODE_PRIVATE).edit()
+            .remove("registered_token").apply()
+    }
 
     private fun parseTs(v: Any?): Timestamp? = when (v) {
         is Number -> Timestamp(v.toLong())
@@ -52,6 +77,24 @@ object Repo {
 
     suspend fun notifications(): List<Map<String, Any?>> {
         val arr = Api.call("pemberitahuan").optJSONArray("rows") ?: return emptyList()
+        return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
+    }
+
+    suspend fun markNotificationRead(notificationId: String) {
+        Api.call("tandai_notifikasi_dibaca", JSONObject().put("notificationId", notificationId))
+    }
+
+    suspend fun requestAttendanceCorrection(date: String, type: String, requestedTime: String, reason: String): JSONObject =
+        Api.call("ajukan_koreksi_absen", JSONObject().put("date", date).put("type", type)
+            .put("requestedTime", requestedTime).put("reason", reason))
+
+    suspend fun attendanceCorrections(): List<Map<String, Any?>> {
+        val arr = Api.call("riwayat_koreksi_absen").optJSONArray("rows") ?: return emptyList()
+        return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
+    }
+
+    suspend fun warningLetters(): List<Map<String, Any?>> {
+        val arr = Api.call("surat_peringatan_saya").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
@@ -177,7 +220,6 @@ object Repo {
         return if (o.optBoolean("isMandiri")) "hr_pending" else "coord_pending"
     }
 
-    suspend fun registerMandorNotificationToken() { /* FCM token didaftarkan oleh modul notifikasi saat token tersedia. */ }
 
     suspend fun mandorOvertimes(): List<Map<String, Any?>> {
         val arr = Api.call("list_lembur_koordinator").optJSONArray("rows") ?: return emptyList()

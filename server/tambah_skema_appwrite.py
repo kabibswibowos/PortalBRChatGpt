@@ -290,6 +290,58 @@ def main():
     ]:
         ensure_col("pemberitahuan", key, key, typ, size=size, required=False)
     ensure_index("pemberitahuan", "waktu_idx", ["waktu"])
+    # Ekstensi kompatibel: baris lama tanpa targetUid tetap dianggap pengumuman umum.
+    for key, typ, size in [
+        ("targetUid", "string", 40), ("kategori", "string", 24),
+        ("status", "string", 24), ("createdBy", "string", 40),
+        ("createdByName", "string", 128), ("archivedAt", "string", 40),
+    ]:
+        ensure_col("pemberitahuan", key, key, typ, size=size, required=False)
+    ensure_index("pemberitahuan", "target_uid_idx", ["targetUid"])
+
+    # --- bukti baca notifikasi (server-side, per akun dan per notifikasi) ---
+    print("\n[notifikasi_baca]")
+    ensure_table("notifikasi_baca", "Bukti Baca Notifikasi")
+    for key, typ, size in [
+        ("notificationId", "string", 40), ("uid", "string", 40),
+        ("readAt", "string", 40), ("readByName", "string", 128),
+    ]:
+        ensure_col("notifikasi_baca", key, key, typ, size=size, required=False)
+    ensure_index("notifikasi_baca", "uid_notification_idx", ["uid", "notificationId"], unique=True)
+    ensure_index("notifikasi_baca", "uid_read_idx", ["uid"])
+
+    # --- surat peringatan: dokumen kepegawaian terpisah dari pesan biasa ---
+    print("\n[surat_peringatan]")
+    ensure_table("surat_peringatan", "Surat Peringatan")
+    for key, typ, size in [
+        ("uid", "string", 40), ("employeeName", "string", 128),
+        ("employeeId", "string", 40), ("jenis", "string", 8),
+        ("nomorSurat", "string", 80), ("tanggalTerbit", "string", 12),
+        ("alasan", "string", 1000), ("keterangan", "string", 2000),
+        ("status", "string", 24), ("issuedBy", "string", 40),
+        ("issuedByName", "string", 128), ("createdAt", "string", 40),
+        ("retractedAt", "string", 40), ("retractedBy", "string", 40),
+        ("retractionReason", "string", 512), ("revisionOf", "string", 40),
+    ]:
+        ensure_col("surat_peringatan", key, key, typ, size=size, required=False)
+    ensure_index("surat_peringatan", "uid_idx", ["uid"])
+    ensure_index("surat_peringatan", "nomor_idx", ["nomorSurat"], unique=True)
+    ensure_index("surat_peringatan", "tanggal_idx", ["tanggalTerbit"])
+
+    # --- FCM device registrations (token is a delivery address, never identity) ---
+    print("\n[fcm_devices]")
+    ensure_table("fcm_devices", "Registrasi Perangkat Push")
+    for key, typ, size in [
+        ("uid", "string", 40), ("installationId", "string", 64),
+        ("token", "string", 4096), ("platform", "string", 16),
+        ("appVersion", "string", 32), ("active", "boolean", None),
+        ("createdAt", "string", 40), ("updatedAt", "string", 40),
+        ("lastSeenAt", "string", 40),
+    ]:
+        ensure_col("fcm_devices", key, key, typ, size=size, required=False)
+    ensure_index("fcm_devices", "uid_idx", ["uid"])
+    ensure_index("fcm_devices", "installation_idx", ["uid", "installationId"], unique=True)
+    ensure_index("fcm_devices", "installation_global_idx", ["installationId"])
 
     # --- audit_log ---
     print("\n[audit_log]")
