@@ -1,8 +1,7 @@
 package com.portalbr
 
-import android.util.Base64
 import android.content.Context
-import java.util.UUID
+import android.util.Base64
 import io.appwrite.enums.OAuthProvider
 import io.appwrite.exceptions.AppwriteException
 import org.json.JSONArray
@@ -11,6 +10,9 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+private typealias RowMap = Map<String, Any?>
 
 object Repo {
     class AppUser(val uid: String, val email: String?, val displayName: String?)
@@ -62,9 +64,13 @@ object Repo {
         else -> null
     }
 
-    private fun jsonMap(o: JSONObject): Map<String, Any?> = jsonToAny(o) as? Map<String, Any?> ?: emptyMap()
+    private fun jsonMap(o: JSONObject): RowMap {
+        val raw = jsonToAny(o)
+        @Suppress("UNCHECKED_CAST")
+        return raw as? RowMap ?: emptyMap()
+    }
 
-    suspend fun holidays(year: Int): List> {
+    suspend fun holidays(year: Int): List<RowMap> {
         val arr = Api.call("libur", JSONObject()).optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
@@ -76,7 +82,7 @@ object Repo {
         }
     }
 
-    suspend fun notifications(): List> {
+    suspend fun notifications(): List<RowMap> {
         val arr = Api.call("pemberitahuan").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
@@ -89,12 +95,12 @@ object Repo {
         Api.call("ajukan_koreksi_absen", JSONObject().put("date", date).put("type", type)
             .put("requestedTime", requestedTime).put("reason", reason))
 
-    suspend fun attendanceCorrections(): List> {
+    suspend fun attendanceCorrections(): List<RowMap> {
         val arr = Api.call("riwayat_koreksi_absen").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
-    suspend fun warningLetters(): List> {
+    suspend fun warningLetters(): List<RowMap> {
         val arr = Api.call("surat_peringatan_saya").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
@@ -127,7 +133,7 @@ object Repo {
         Api.call("konfirmasi", JSONObject().put("jawaban", response))
     }
 
-    suspend fun createEmployee(uid: String, data: Map<String, Any?>) {
+    suspend fun createEmployee(uid: String, data: RowMap) {
         val payload = JSONObject(data)
         Api.call("daftar", payload)
     }
@@ -226,7 +232,7 @@ object Repo {
         return if (o.optBoolean("isMandiri")) "hr_pending" else "coord_pending"
     }
 
-    suspend fun mandorOvertimes(): List> {
+    suspend fun mandorOvertimes(): List<RowMap> {
         val arr = Api.call("list_lembur_koordinator").optJSONArray("rows") ?: return emptyList()
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
