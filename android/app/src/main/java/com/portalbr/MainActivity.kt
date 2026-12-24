@@ -85,7 +85,24 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize().statusBarsPadding()) { AppRoot(this) } } }
+        setContent {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Teal, onPrimary = androidx.compose.ui.graphics.Color.White,
+                    secondary = Navy, onSecondary = androidx.compose.ui.graphics.Color.White,
+                    tertiary = androidx.compose.ui.graphics.Color(0xFF3B82A0),
+                    background = Warm, onBackground = Ink,
+                    surface = androidx.compose.ui.graphics.Color.White, onSurface = Ink,
+                    surfaceVariant = androidx.compose.ui.graphics.Color(0xFFEDF3F6),
+                    onSurfaceVariant = Muted, outline = Line
+                ),
+                shapes = Shapes(
+                    small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    medium = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                    large = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+                )
+            ) { Surface(Modifier.fillMaxSize().statusBarsPadding(), color = Warm) { AppRoot(this) } }
+        }
     }
 }
 
@@ -118,14 +135,6 @@ private fun AppRoot(activity: Activity) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val engine = remember { FaceEngine(ctx) }
-    // Back dari layar utama langsung ke beranda HP, tidak kembali ke halaman login Google.
-    // Layar lain yang punya BackHandler sendiri tetap didahulukan.
-    androidx.activity.compose.BackHandler {
-        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
-            .addCategory(android.content.Intent.CATEGORY_HOME)
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-
     var guard by remember { mutableStateOf(SecurityGuard.check(ctx)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { guard = SecurityGuard.check(ctx) }
     LaunchedEffect(Unit) { while (true) { delay(3000); guard = SecurityGuard.check(ctx) } }
@@ -620,21 +629,49 @@ internal val Line = androidx.compose.ui.graphics.Color(0xFFE3E8EE)
 internal val AmberPale = androidx.compose.ui.graphics.Color(0xFFFFF4D6)
 
 @Composable
+private fun FeatureArtwork(
+    resourceId: Int,
+    modifier: Modifier = Modifier,
+    description: String? = null
+) {
+    Image(
+        painter = painterResource(resourceId),
+        contentDescription = description,
+        contentScale = ContentScale.Fit,
+        modifier = modifier
+    )
+}
+
+@Composable
 internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-        Surface(color = Navy, shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp), modifier = Modifier.size(42.dp)) {
-            Box(contentAlignment = Alignment.Center) { Text("◷", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineMedium) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Surface(
+            color = androidx.compose.ui.graphics.Color.White,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+            shadowElevation = 2.dp,
+            modifier = Modifier.size(50.dp)
+        ) {
+            FeatureArtwork(R.drawable.app_overtime, Modifier.padding(4.dp), "Belgindo Attend")
         }
-        Column {
-            Text("Aplikasi Portal", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-            Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Belgindo Attend", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         }
     }
 }
 
 @Composable
 internal fun PageShell(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+    Column(
+        Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        content = content
+    )
 }
 
 @Composable
@@ -642,7 +679,7 @@ private fun LoginScreen(busy: Boolean, onLogin: () -> Unit) {
     PageShell {
         BrandHeader()
         Spacer(Modifier.height(18.dp))
-        Text("Selamat datang kembali.", color = Navy, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Selamat datang kembali.", color = Navy, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, lineHeight = MaterialTheme.typography.headlineMedium.lineHeight)
         Text("Mulai hari kerja dengan tenang. Kelola kehadiran dan informasi karyawan dalam satu tempat.", color = Muted, style = MaterialTheme.typography.bodyLarge)
         Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -664,7 +701,7 @@ private fun LoginScreen(busy: Boolean, onLogin: () -> Unit) {
                 Text("Pastikan kamera dan GPS perangkat aktif ketika melakukan pendaftaran maupun absensi.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Text("Portal BR · Absensi Karyawan", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("BELGINDO RAYA  •  SISTEM KEHADIRAN", color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
@@ -676,7 +713,7 @@ private fun PendingScreen(contact: String, busy: Boolean, onRefresh: () -> Unit,
         text = { Text("Data diri dan foto KTP Anda akan dihapus. Untuk melamar lagi, Anda harus mengisi formulir dari awal.") },
         confirmButton = { TextButton({ confirmCancel = false; onCancel() }) { Text("Ya, batalkan") } },
         dismissButton = { TextButton({ confirmCancel = false }) { Text("Tidak") } })
-    CandidateStatusPage("MENUNGGU", "Pendaftaran diterima", "Data diri dan foto KTP sudah dikirim untuk diperiksa HR. Pada tahap ini belum diambil foto wajah atau data biometrik.", contact, busy, onRefresh, onLogout) {
+    CandidateStatusPage("MENUNGGU", "Pendaftaran diterima", "Data diri dan foto KTP sudah dikirim untuk diperiksa HR. Pada tahap ini belum diambil foto wajah atau data biometrik.", contact, busy, onRefresh, onLogout, artwork = R.drawable.hourglass) {
         Text("HR akan menghubungi Anda jika mengundang interview. Periksa status kembali nanti; aplikasi juga memperbarui status otomatis saat tetap terbuka.", color = Muted)
         OutlinedButton(onClick = { confirmCancel = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text("Batal", color = androidx.compose.ui.graphics.Color(0xFFB42318))
@@ -706,7 +743,7 @@ private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEn
         confirmButton = { TextButton({ showDecline = false }) { Text("Kembali") } })
     val until = emp.faceEnrollmentUntil?.toDate()?.time ?: 0L
     val gateOpen = until > System.currentTimeMillis()
-    CandidateStatusPage("UNDANGAN INTERVIEW", "Anda diundang", "${invitationLabel(emp)}\n\nPersiapkan diri dan hadir sesuai jadwal yang diberikan HR.", contact, busy, onRefresh, onLogout) {
+    CandidateStatusPage("UNDANGAN INTERVIEW", "Anda diundang", "${invitationLabel(emp)}\n\nPersiapkan diri dan hadir sesuai jadwal yang diberikan HR.", contact, busy, onRefresh, onLogout, artwork = R.drawable.holiday_calendar) {
         HorizontalDivider(color = Line)
         when (emp.interviewResponse) {
             "attending" -> Text("Konfirmasi: Anda menyatakan akan hadir.", color = Teal, fontWeight = FontWeight.SemiBold)
@@ -727,7 +764,7 @@ private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEn
 
 @Composable
 private fun FaceReadyScreen(contact: String, busy: Boolean, onRefresh: () -> Unit, onLogout: () -> Unit) {
-    CandidateStatusPage("WAJAH TEREGISTRASI", "Silakan kembali ke HR", "Pendaftaran wajah berhasil diterima. Akun Anda belum aktif dan belum dapat digunakan untuk absensi.", contact, busy, onRefresh, onLogout) {
+    CandidateStatusPage("WAJAH TEREGISTRASI", "Silakan kembali ke HR", "Pendaftaran wajah berhasil diterima. Akun Anda belum aktif dan belum dapat digunakan untuk absensi.", contact, busy, onRefresh, onLogout, artwork = R.drawable.face_verification) {
         Text("HR akan meninjau data, menetapkan jabatan, dan mengaktifkan akun. Silakan kembali/temui HR untuk melanjutkan tahap tersebut.", color = Muted)
     }
 }
@@ -735,7 +772,7 @@ private fun FaceReadyScreen(contact: String, busy: Boolean, onRefresh: () -> Uni
 @Composable
 private fun RejectedScreen(rejection: RegistrationRejection, busy: Boolean, onRefresh: () -> Unit, onLogout: () -> Unit) {
     val expiry = rejection.expiresAt?.toDate()?.let { formatDate(it.time) } ?: "belum tersedia"
-    CandidateStatusPage("PENDAFTARAN DITOLAK", "Status pendaftaran: ditolak", "HR telah menolak pendaftaran ini. Silakan hubungi HR jika memerlukan informasi lebih lanjut.", "", busy, onRefresh, onLogout) {
+    CandidateStatusPage("PENDAFTARAN DITOLAK", "Status pendaftaran: ditolak", "HR telah menolak pendaftaran ini. Silakan hubungi HR jika memerlukan informasi lebih lanjut.", "", busy, onRefresh, onLogout, artwork = R.drawable.security_warning) {
         Text("Pendaftaran ulang tersedia setelah: $expiry", color = Muted)
         Text("Data identitas/KTP pendaftaran sebelumnya telah dihapus oleh HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
@@ -744,12 +781,15 @@ private fun RejectedScreen(rejection: RegistrationRejection, busy: Boolean, onRe
 @Composable
 private fun CandidateStatusPage(
     label: String, title: String, message: String, contact: String, busy: Boolean,
-    onRefresh: () -> Unit, onLogout: () -> Unit, extra: @Composable ColumnScope.() -> Unit
+    onRefresh: () -> Unit, onLogout: () -> Unit,
+    artwork: Int = R.drawable.hourglass,
+    extra: @Composable ColumnScope.() -> Unit
 ) {
     PageShell {
         BrandHeader()
-        Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                FeatureArtwork(artwork, Modifier.fillMaxWidth().height(142.dp), title)
                 Surface(color = AmberPale, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)) { Text(label, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = androidx.compose.ui.graphics.Color(0xFF9A6700), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
                 Text(title, color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(message, color = Muted)
@@ -793,6 +833,24 @@ private fun Centered(title: String, body: String, content: @Composable ColumnSco
 }
 
 @Composable
+private fun SectionHeading(title: String, artwork: Int, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        FeatureArtwork(artwork, Modifier.size(42.dp), title)
+        Text(
+            title,
+            color = Navy,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
 private fun HomeScreen(
     emp: Employee, officeConfig: OfficeConfig, today: DocumentSnapshot?, history: List<DayRecord>,
     permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: DocumentSnapshot?,
@@ -824,6 +882,26 @@ private fun HomeScreen(
     var correctionBusy by remember { mutableStateOf(false) }
     var correctionMessage by remember { mutableStateOf<String?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    // Riwayat navigasi tab: tombol Back mengembalikan halaman sebelumnya,
+    // bukan langsung menutup Activity. Dialog Compose tetap menangani Back-nya sendiri.
+    val tabBackStack = remember { mutableStateListOf<Int>() }
+    fun navigateToTab(tab: Int) {
+        if (tab != selectedTab) {
+            if (tabBackStack.size >= 30) tabBackStack.removeAt(0)
+            tabBackStack.add(selectedTab)
+            selectedTab = tab
+        }
+    }
+    fun navigateBackToPreviousTabOrHome() {
+        if (tabBackStack.isNotEmpty()) {
+            selectedTab = tabBackStack.removeAt(tabBackStack.lastIndex)
+        } else if (selectedTab != 0) {
+            selectedTab = 0
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = tabBackStack.isNotEmpty()) {
+        navigateBackToPreviousTabOrHome()
+    }
     var attendanceYear by remember { mutableIntStateOf(LocalDate.now(Config.ZONE).year) }
     var annualHistoryRows by remember { mutableStateOf<List<DayRecord>>(emptyList()) }
     var annualHistoryLoading by remember { mutableStateOf(false) }
@@ -1008,21 +1086,21 @@ private fun HomeScreen(
                 }
                 HorizontalDivider(color = Line)
                 val menuItems = buildList {
-                    add(Triple(0, "⌂", "Beranda")); add(Triple(3, "✉", "Notifikasi")); add(Triple(1, "▤", "Riwayat Absensi"))
-                    if (emp.isCoordinator) add(Triple(7, "✓", "Persetujuan Lembur Tim"))
-                    add(Triple(8, "◷", "Saldo & Riwayat Cuti")); add(Triple(4, "●", "Profil Saya")); add(Triple(6, "⚙", "Pengaturan"))
+                    add(Triple(0, R.drawable.home_house, "Beranda")); add(Triple(3, R.drawable.notification_bell, "Notifikasi")); add(Triple(1, R.drawable.attendance_history, "Riwayat Absensi"))
+                    if (emp.isCoordinator) add(Triple(7, R.drawable.team_approval, "Persetujuan Lembur Tim"))
+                    add(Triple(8, R.drawable.leave_request, "Saldo & Riwayat Cuti")); add(Triple(4, R.drawable.employee_profile, "Profil Saya")); add(Triple(6, R.drawable.schedule_adjust, "Pengaturan"))
                 }
-                menuItems.forEach { (tab, symbol, label) ->
+                menuItems.forEach { (tab, artwork, label) ->
                     NavigationDrawerItem(
-                        icon = { Text(symbol, style = MaterialTheme.typography.titleLarge, color = Teal) },
+                        icon = { FeatureArtwork(artwork, Modifier.size(28.dp), label) },
                         label = { Text(label, fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium) },
                         selected = selectedTab == tab,
-                        onClick = { selectedTab = tab; drawerScope.launch { drawerState.close() } },
+                        onClick = { navigateToTab(tab); drawerScope.launch { drawerState.close() } },
                         modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                NavigationDrawerItem(icon = { Text("⇥", color = androidx.compose.ui.graphics.Color(0xFFB42318)) }, label = { Text("Keluar") }, selected = false,
+                NavigationDrawerItem(icon = { FeatureArtwork(R.drawable.exit_door, Modifier.size(28.dp), "Keluar") }, label = { Text("Keluar") }, selected = false,
                     onClick = { drawerScope.launch { drawerState.close() }; onLogout() }, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding))
                 Spacer(Modifier.height(12.dp))
             }
@@ -1058,19 +1136,18 @@ private fun HomeScreen(
                     containerColor = Teal,
                     contentColor = androidx.compose.ui.graphics.Color.White
                 ) {
-                    Text(if (gpsBusy) "…" else "↻", style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold)
+                    FeatureArtwork(R.drawable.location_map, Modifier.size(30.dp), "Perbarui lokasi")
                 }
             }
         },
         bottomBar = {
             if (selectedTab != 9) NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
-                NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 },
-                    icon = { Text("⌂", style = MaterialTheme.typography.titleLarge) }, label = { Text("Beranda") })
-                NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 },
+                NavigationBarItem(selected = selectedTab == 0, onClick = { navigateToTab(0) },
+                    icon = { FeatureArtwork(R.drawable.home_house, Modifier.size(26.dp), "Beranda") }, label = { Text("Beranda") })
+                NavigationBarItem(selected = selectedTab == 3, onClick = { navigateToTab(3) },
                     icon = {
                         Box {
-                            Text("✉", style = MaterialTheme.typography.titleLarge)
+                            FeatureArtwork(R.drawable.notification_bell, Modifier.size(26.dp), "Notifikasi")
                             if (unreadNoticeCount > 0) Box(Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-7).dp)
                                 .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
                                 .background(androidx.compose.ui.graphics.Color(0xFFD92D20), androidx.compose.foundation.shape.CircleShape)
@@ -1086,20 +1163,19 @@ private fun HomeScreen(
                         Box(Modifier.offset(y = (-5).dp).size(50.dp)
                             .background(Teal, androidx.compose.foundation.shape.CircleShape),
                             contentAlignment = Alignment.Center) {
-                            Text("◎", color = androidx.compose.ui.graphics.Color.White,
-                                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            FeatureArtwork(R.drawable.camera_face_scan, Modifier.size(34.dp), "Absen")
                         }
                     },
                     label = { Text("ABSEN", fontWeight = FontWeight.Bold) })
-                NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 },
-                    icon = { Text("▤", style = MaterialTheme.typography.titleLarge) }, label = { Text("Riwayat") })
-                NavigationBarItem(selected = selectedTab == 4, onClick = { selectedTab = 4 },
-                    icon = { Text("●", style = MaterialTheme.typography.titleLarge) }, label = { Text("Profil") })
+                NavigationBarItem(selected = selectedTab == 1, onClick = { navigateToTab(1) },
+                    icon = { FeatureArtwork(R.drawable.attendance_history, Modifier.size(26.dp), "Riwayat") }, label = { Text("Riwayat") })
+                NavigationBarItem(selected = selectedTab == 4, onClick = { navigateToTab(4) },
+                    icon = { FeatureArtwork(R.drawable.employee_profile, Modifier.size(26.dp), "Profil") }, label = { Text("Profil") })
             }
         }
     ) { inset ->
         Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (selectedTab) {
                 0 -> {
@@ -1121,8 +1197,8 @@ private fun HomeScreen(
                             Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            TextButton(onClick = { showCalendar = true }) { Text("▦ KALENDER", color = Teal, fontWeight = FontWeight.Bold) }
-                            TextButton(onClick = { selectedTab = 9 }) { Text("♧ BANTUAN", color = Teal, fontWeight = FontWeight.Bold) }
+                            TextButton(onClick = { showCalendar = true }) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { FeatureArtwork(R.drawable.calendar_schedule, Modifier.size(22.dp)); Text("KALENDER", color = Teal, fontWeight = FontWeight.Bold) } }
+                            TextButton(onClick = { navigateToTab(9) }) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { FeatureArtwork(R.drawable.help_center, Modifier.size(22.dp)); Text("BANTUAN", color = Teal, fontWeight = FontWeight.Bold) } }
                         }
                     }
                     Text(
@@ -1132,15 +1208,39 @@ private fun HomeScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Selamat Datang,", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("${emp.name} · ${emp.position}", color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Line)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Selamat Datang", color = Muted, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Text(emp.name, color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                                Text(emp.position, color = Teal, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            FeatureArtwork(R.drawable.employee_badge, Modifier.size(86.dp), "Profil karyawan")
+                        }
                     }
                     if (!networkAvailable) {
-                        Text("Koneksi internet tidak tersedia. Absensi membutuhkan koneksi aktif ke server dan tidak disimpan secara offline.", color = androidx.compose.ui.graphics.Color(0xFF9A3412), fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFFFFF1E8), androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFFFFF1E8), androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FeatureArtwork(R.drawable.office_wifi, Modifier.size(42.dp), "Koneksi internet")
+                            Text("Koneksi internet tidak tersedia. Absensi membutuhkan koneksi aktif ke server dan tidak disimpan secara offline.", color = androidx.compose.ui.graphics.Color(0xFF9A3412), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                    Text("Absen Hari Ini", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        FeatureArtwork(R.drawable.attendance_clock, Modifier.size(30.dp))
+                        Text("Absen Hari Ini", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1169,7 +1269,10 @@ private fun HomeScreen(
                     if (notices.isNotEmpty()) {
                         Column(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color.White, androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
                             .border(1.dp, Line, androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("PEMBARUAN TERBARU", color = Navy, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FeatureArtwork(R.drawable.announcement, Modifier.size(34.dp))
+                                Text("PEMBARUAN TERBARU", color = Navy, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                            }
                             notices.take(4).forEach { n ->
                                 Column(Modifier.fillMaxWidth().background(Warm, androidx.compose.foundation.shape.RoundedCornerShape(9.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(n["judul"]?.toString().orEmpty().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = FontWeight.SemiBold)
@@ -1219,7 +1322,10 @@ private fun HomeScreen(
                         if (otStatus in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed", "rejected")) {
                             Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color(0xFFFFF7E8)), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFFE9C46A))) {
                                 Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                                    Text("LEMBUR", color = androidx.compose.ui.graphics.Color(0xFF8A5A00), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FeatureArtwork(R.drawable.overtime_clock, Modifier.size(38.dp))
+                                        Text("LEMBUR", color = androidx.compose.ui.graphics.Color(0xFF8A5A00), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    }
                                     when {
                                         otStatus == "pending" -> {
                                             Text("Menunggu persetujuan Mandor kelompok Anda", color = Navy, fontWeight = FontWeight.SemiBold)
@@ -1250,7 +1356,7 @@ private fun HomeScreen(
                 }
                 1 -> {
                     BrandHeader("RIWAYAT KEHADIRAN")
-                    Text("Riwayat absensi", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    SectionHeading("Riwayat absensi", R.drawable.attendance_history)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { attendanceYear--; annualHistoryRows = emptyList() }) { Text("‹ Tahun") }
                         Text(attendanceYear.toString(), color = Navy, fontWeight = FontWeight.Bold)
@@ -1294,7 +1400,7 @@ private fun HomeScreen(
                 }
                 3 -> {
                     BrandHeader("NOTIFIKASI")
-                    Text("Pemberitahuan perusahaan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    SectionHeading("Pemberitahuan perusahaan", R.drawable.notification_bell)
                     noticeStatus?.let { Text(it, color = Muted) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1351,11 +1457,10 @@ private fun HomeScreen(
                     }
 
                 }
-                9 -> HelpCenterPage(onBack = { selectedTab = 0 })
+                9 -> HelpCenterPage(onBack = { navigateBackToPreviousTabOrHome() })
                 6 -> {
                     BrandHeader("PENGATURAN APLIKASI")
-                    Text("Pengaturan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    PasswordSettings()
+                    SectionHeading("Pengaturan", R.drawable.schedule_adjust)
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("PENGINGAT ABSENSI", color = Teal, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -1421,7 +1526,7 @@ private fun HomeScreen(
                 }
                 7 -> {
                     BrandHeader("TUGAS MANDOR")
-                    Text("Persetujuan lembur tim", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    SectionHeading("Persetujuan lembur tim", R.drawable.team_approval)
                     Text("Hanya pengajuan anggota tim yang menjadi tanggung jawab Anda.", color = Muted)
                     if (mandorLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
                     mandorMessage?.let { Text(it, color = Muted) }
@@ -1444,7 +1549,7 @@ private fun HomeScreen(
                 }
                 8 -> {
                     BrandHeader("SALDO & RIWAYAT CUTI")
-                    Text("Cuti tahunan saya", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    SectionHeading("Cuti tahunan saya", R.drawable.leave_request)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { leaveYear--; leaveSummary = null }) { Text("‹ Tahun") }
                         Text(leaveYear.toString(), color = Navy, fontWeight = FontWeight.Bold)
@@ -1675,12 +1780,13 @@ private fun helpStatusLabel(status: String?): String = when (status) {
         }
     }
     LaunchedEffect(Unit) { refresh() }
-    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().background(Warm).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TextButton(onClick = onBack) { Text("‹ Kembali") }
-                    Column {
+                    FeatureArtwork(R.drawable.help_center, Modifier.size(44.dp), "Pusat bantuan")
+                    Column(Modifier.weight(1f)) {
                         Text("PUSAT BANTUAN", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-                        Text("Komunikasi dengan HR", color = Navy, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                        Text("Komunikasi dengan HR", color = Navy, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
                     }
                 }
                 error?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFB42318), style = MaterialTheme.typography.bodySmall) }
@@ -1710,14 +1816,24 @@ private fun helpStatusLabel(status: String?): String = when (status) {
                     }, enabled = !busy && reply.isNotBlank() && selected?.get("status") != "closed", modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Mengirim…" else "Kirim Balasan") }
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { creating = false; refresh() }, modifier = Modifier.weight(1f)) { Text("Riwayat Pesan") }
-                        Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) { Text("Buat Pesan") }
+                        OutlinedButton(onClick = { creating = false; refresh() }, modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FeatureArtwork(R.drawable.inbox_messages, Modifier.size(24.dp))
+                                Text("Riwayat Pesan")
+                            }
+                        }
+                        Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FeatureArtwork(R.drawable.chat_messages, Modifier.size(24.dp))
+                                Text("Buat Pesan")
+                            }
+                        }
                     }
                     if (creating) {
                         OutlinedTextField(value = requestDate, onValueChange = { }, label = { Text("Tanggal") }, modifier = Modifier.fillMaxWidth().clickable {
                             val d = runCatching { LocalDate.parse(requestDate) }.getOrDefault(LocalDate.now(Config.ZONE))
                             DatePickerDialog(ctx, { _, y, m, day -> requestDate = LocalDate.of(y, m + 1, day).toString() }, d.year, d.monthValue - 1, d.dayOfMonth).show()
-                        }, readOnly = true, singleLine = true, trailingIcon = { Text("▦", color = Teal) })
+                        }, readOnly = true, singleLine = true, trailingIcon = { FeatureArtwork(R.drawable.calendar_schedule, Modifier.size(24.dp), "Pilih tanggal") })
                         Text("Kategori", color = Muted, style = MaterialTheme.typography.labelMedium)
                         Box(Modifier.fillMaxWidth()) {
                             OutlinedButton(onClick = { categoryExpanded = true }, modifier = Modifier.fillMaxWidth()) {
@@ -1950,7 +2066,6 @@ private fun UnifiedRequestDialog(
     val ctx = LocalContext.current
     val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Izin Keluar Sementara", "Tidak Masuk", "Cuti")
     var category by remember { mutableStateOf(categories[0]) }
-    var keperluan by remember { mutableStateOf("Lainnya") }
     var expanded by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
     var startDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
@@ -2016,7 +2131,7 @@ private fun UnifiedRequestDialog(
                 value = startDate, onValueChange = {}, readOnly = true, label = { Text(if (isLate) "Tanggal kedatangan" else if (isTempOut) "Tanggal" else "Tanggal mulai") },
                 modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ chooseDate(startDate) { startDate = it; if (endDate < it) endDate = it } }) { Text("Kalender") } }
             )
-            if (!isLate && !isEarlyOut && !isTempOut && category != "Cuti") OutlinedTextField(
+            if (!isLate && !isEarlyOut && !isTempOut) OutlinedTextField(
                 value = endDate, onValueChange = {}, readOnly = true, label = { Text("Tanggal sampai") },
                 modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ chooseDate(endDate) { endDate = it } }) { Text("Kalender") } }
             )
@@ -2035,12 +2150,6 @@ private fun UnifiedRequestDialog(
                         isError = toTime.length == 5 && !validRange)
                 }
             }
-            if (category == "Cuti") {
-                Text("Keperluan (saldo habis tetap bisa diajukan, keputusan di HR)")
-                listOf("Menikah", "Keluarga meninggal", "Rawat inap (opname)", "Bencana alam", "Lainnya").forEach { k ->
-                    TextButton({ keperluan = k }) { Text((if (keperluan == k) "● " else "○ ") + k) }
-                }
-            }
             OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text(when (category) { "Cuti" -> "Alasan cuti"; "Izin Pulang Lebih Cepat" -> "Alasan pulang lebih cepat"; else -> "Alasan" }) }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Text("Foto pendukung dokumen (opsional, maks. 2 MB)", color = Ink, style = MaterialTheme.typography.labelLarge)
             Text(photoLabel, color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -2052,8 +2161,8 @@ private fun UnifiedRequestDialog(
         } },
         confirmButton = {
             TextButton(
-                enabled = reason.isNotBlank() && (category == "Cuti" || startDate <= endDate) && (!isLate || validTime) && (!isTempOut || validRange),
-                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut || category == "Cuti") startDate else endDate, if (category == "Cuti") "[$keperluan] ${reason.trim()}" else reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
+                enabled = reason.isNotBlank() && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
+                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut) startDate else endDate, reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
             ) { Text("Kirim") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
