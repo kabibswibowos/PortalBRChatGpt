@@ -18,11 +18,11 @@ data class KtpData(
     val nik: String = "", val name: String = "", val birthPlace: String = "", val birthDate: String = "",
     val gender: String = "", val address: String = "", val rtrw: String = "",
     val kelDesa: String = "", val kecamatan: String = "", val kabupaten: String = "", val province: String = "",
-    val warnings: List<String> = emptyList()
+    val religion: String = "", val warnings: List<String> = emptyList()
 ) {
     /** Jumlah kolom inti yang berhasil terbaca (untuk memilih hasil pindai terbaik). */
     val filled: Int
-        get() = listOf(nik, name, birthPlace, birthDate, gender, address, rtrw, kelDesa, kecamatan).count { it.isNotBlank() }
+        get() = listOf(nik, name, birthPlace, birthDate, gender, address, rtrw, kelDesa, kecamatan, religion).count { it.isNotBlank() }
 
     /** Satu kolom alamat 5 baris: alamat / RT-RW / kel-desa / kecamatan / kabupaten + provinsi. */
     fun addressBlock(): String {
@@ -52,12 +52,14 @@ object KtpParser {
         Label("rtrw", Regex("""\brt\s*[/\\|]?\s*rw\b""", IC)),
         Label("desa", Regex("""\b(?:kel|ke)\s*\.?\s*[/\\|]?\s*(?:desa|lurah)\b|\b(?:desa|kelurahan)\b""", IC)),
         Label("kec", Regex("""\bkecamat\w*|\bkecamt\w*|\bkec\b\.?""", IC)),
+        Label("agama", Regex("""\bagam\w*""", IC)),
         Label("kawin", Regex("""status\s*perkawin\w*|\bperkawin\w*""", IC)),
         Label("kerja", Regex("""\bpekerj\w*""", IC)),
         Label("warga", Regex("""\bkewarga\w*|\bwarga\s*negara\w*""", IC)),
         Label("berlaku", Regex("""\bberlaku\b(?:\s*hingga)?""", IC))
     )
 
+    private val religions = listOf("ISLAM", "KRISTEN", "KATOLIK", "HINDU", "BUDDHA", "KONGHUCU")
 
     private class P(val w: OcrWord, val x: Float, val y: Float)
 
@@ -140,7 +142,7 @@ object KtpParser {
             nik = nik, name = clean(fields["nama"].orEmpty()).uppercase(), birthPlace = birthPlace.uppercase(), birthDate = birthDate,
             gender = gender, address = clean(fields["alamat"].orEmpty()).uppercase(), rtrw = rtrw,
             kelDesa = clean(fields["desa"].orEmpty()).uppercase(), kecamatan = clean(fields["kec"].orEmpty()).uppercase(),
-            kabupaten = kabupaten, province = province.uppercase()
+            kabupaten = kabupaten, province = province.uppercase(), religion = nearest(fields["agama"].orEmpty(), religions)
         )
         val extra = mutableListOf<String>().apply { addAll(warnings) }
         if (result.name.isBlank()) extra += "Nama tidak terbaca. Isi manual."

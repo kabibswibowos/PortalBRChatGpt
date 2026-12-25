@@ -119,8 +119,7 @@ internal fun RegisterForm(
             set(d.copy(birth = "%02d/%02d/%04d".format(day, m + 1, y), nikConfirmed = false))
         }, init.year, init.monthValue - 1, init.dayOfMonth).apply {
             datePicker.maxDate = System.currentTimeMillis()
-            setOnShowListener { window?.setLayout((context.resources.displayMetrics.widthPixels * 0.92f).toInt(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT) }
-        }.show()
+        }.showWide()
     }
 
     val birthIso = validBirth(d.birth)

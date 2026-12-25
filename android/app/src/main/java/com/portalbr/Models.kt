@@ -114,12 +114,12 @@ data class Employee(
                 nik = d.getString("nik") ?: "",
                 birthPlace = d.getString("birthPlace") ?: "",
                 gender = d.getString("gender") ?: "",
-                    education = (d.get("education") as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: emptyMap(),
+                education = (d.get("education") as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: emptyMap(),
                 previousWorkHistory = (d.get("workHistory") as? List<*>)?.mapNotNull { item ->
                     (item as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value }
                 } ?: emptyList(),
                 workArea = d.getString("workArea") ?: d.getString("jobSection") ?: d.getString("section") ?: d.getString("department") ?: "",
-                    joinDate = d.getString("joinDate") ?: d.getString("startDate") ?: d.getString("hireDate") ?: d.getString("employmentStartDate") ?: "",
+                joinDate = d.getString("joinDate") ?: d.getString("startDate") ?: d.getString("hireDate") ?: d.getString("employmentStartDate") ?: "",
                 registeredAt = d.getString("registeredAt") ?: "",
                 lifecycleReason = d.getString("lifecycleReason") ?: "",
                 lifecycleEffectiveDate = d.getString("lifecycleEffectiveDate") ?: ""
