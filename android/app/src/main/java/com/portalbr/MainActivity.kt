@@ -691,7 +691,7 @@ private fun CompactPageHeader(
             title,
             modifier = Modifier.weight(1f),
             color = Navy,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1
         )
@@ -1660,28 +1660,61 @@ private fun HomeScreen(
                     }
                 }
                 else -> {
-                    Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            // Foto master hasil pendaftaran wajah, ditampilkan vertikal 3:4.
                             if (!privateMasterPhotoUrl.isNullOrBlank()) {
                                 AsyncImage(
                                     model = privateMasterPhotoUrl,
                                     contentDescription = "Foto profil ${emp.name}",
-                                    modifier = Modifier.size(72.dp).clip(androidx.compose.foundation.shape.CircleShape),
+                                    modifier = Modifier.width(108.dp).aspectRatio(3f / 4f).clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)),
                                     contentScale = ContentScale.Crop,
                                     placeholder = painterResource(R.drawable.employee_profile),
                                     error = painterResource(R.drawable.employee_profile)
                                 )
-                            } else Surface(modifier = Modifier.size(72.dp), color = Teal, shape = androidx.compose.foundation.shape.CircleShape) { Box(contentAlignment = Alignment.Center) { Text(emp.name.take(1).uppercase(), color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineLarge) } }
-                            Text(emp.name, color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text(emp.position, color = Muted)
-                            if (emp.employeeId.isNotBlank()) {
-                                Text(emp.employeeId, color = Teal, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-                                val qr = remember(emp.employeeId) { makeQrBitmap(emp.employeeId) }
-                                qr?.let { Image(bitmap = it.asImageBitmap(), contentDescription = "QR Code ID karyawan", modifier = Modifier.size(180.dp)) }
-                                Text("Tunjukkan QR ini saat diperlukan untuk identifikasi karyawan.", color = Muted, style = MaterialTheme.typography.bodySmall)
                             } else {
-                                Text("ID karyawan belum diterbitkan HR.", color = Muted)
+                                Surface(
+                                    modifier = Modifier.width(108.dp).aspectRatio(3f / 4f),
+                                    color = Teal,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(emp.name.take(1).uppercase(), color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineLarge)
+                                    }
+                                }
                             }
+                            Column(
+                                modifier = Modifier.weight(1f).heightIn(min = 144.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(emp.name.ifBlank { "Nama karyawan" }, color = Navy, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)
+                                IdCardField("Jabatan", emp.position)
+                                IdCardField("Posisi", emp.workArea)
+                                IdCardField("ID", emp.employeeId.ifBlank { "Belum diterbitkan" })
+                                Spacer(Modifier.weight(1f))
+                                if (emp.employeeId.isNotBlank()) {
+                                    val qr = remember(emp.employeeId) { makeQrBitmap(emp.employeeId) }
+                                    qr?.let {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
+                                            Image(bitmap = it.asImageBitmap(), contentDescription = "Barcode QR ID karyawan", modifier = Modifier.size(88.dp))
+                                        }
+                                    }
+                                } else {
+                                    Text("Barcode tersedia setelah HR menerbitkan ID.", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                             HorizontalDivider()
                             Text("DATA PRIBADI", color = Teal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             ProfileField("Email", emp.email)
@@ -1746,7 +1779,6 @@ private fun HomeScreen(
                 }
             }
         }
-    }
     }
                     if (showAttendanceCorrection) {
                         AlertDialog(onDismissRequest = { showAttendanceCorrection = false },
@@ -1950,6 +1982,13 @@ private fun helpStatusLabel(status: String?): String = when (status) {
             Text(value, color = Navy, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
             Text(label, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@Composable private fun IdCardField(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.Top) {
+        Text(label, color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(48.dp))
+        Text(value.ifBlank { "—" }, color = Ink, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
     }
 }
 
