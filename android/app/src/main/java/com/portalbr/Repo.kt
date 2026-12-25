@@ -129,10 +129,7 @@ object Repo {
         return (0 until arr.length()).map { jsonMap(arr.getJSONObject(it)) }
     }
 
-    class Bootstrap(val emp: Employee?, val office: OfficeConfig, val rejection: RegistrationRejection?,
-                    val passwordSet: Boolean, val biometricEnabled: Boolean)
-
-    suspend fun bootstrap(uid: String): Bootstrap {
+    suspend fun bootstrap(uid: String): Triple<Employee?, OfficeConfig, RegistrationRejection?> {
         val payload = Api.call("saya")
         val profile = payload.optJSONObject("profil")?.let { Employee.from(Doc(uid, jsonMap(it))) }
         val officePayload = payload.optJSONObject("kantor")
@@ -141,9 +138,7 @@ object Repo {
         val rejection = rejectPayload?.let {
             RegistrationRejection("rejected", parseTs(it.optString("rejectedAt")), parseTs(it.optString("expiresAt")))
         }
-        val cred = payload.optJSONObject("kredensial") ?: JSONObject()
-        return Bootstrap(profile, OfficeConfig.fromJson(officePayload), rejection,
-            cred.optBoolean("passwordSet"), cred.optBoolean("biometricEnabled"))
+        return Triple(profile, OfficeConfig.fromJson(officePayload), rejection)
     }
 
     suspend fun office(): OfficeConfig {
@@ -210,8 +205,7 @@ object Repo {
     suspend fun submitAttendance(
         type: String, emp: Employee, lat: Double, lng: Double, accuracy: Double, locationAgeMs: Long,
         locationTimeMillis: Long, faceScore: Double, spoofScore: Double, startSimilarity: Double,
-        deviceId: String, photoJpeg: ByteArray, faceCropJpeg: ByteArray? = null,
-        mockLocation: Boolean = false, securityOk: Boolean = true
+        deviceId: String, photoJpeg: ByteArray
     ): Timestamp {
         require(type == "checkIn" || type == "checkOut") { "Jenis absensi tidak valid." }
         require(photoJpeg.isNotEmpty() && photoJpeg.size <= 2 * 1024 * 1024) { "Ukuran foto absensi tidak valid atau terlalu besar." }
@@ -221,11 +215,6 @@ object Repo {
             .put("faceScore", faceScore).put("spoofScore", spoofScore).put("startSimilarity", startSimilarity)
             .put("deviceId", deviceId).put("clientTime", System.currentTimeMillis())
             .put("photoBase64", Base64.encodeToString(photoJpeg, Base64.NO_WRAP))
-            // KR-01: potongan wajah untuk verifikasi ulang di server; SD-04: status keamanan perangkat.
-            .put("mockLocation", mockLocation).put("securityOk", securityOk)
-        faceCropJpeg?.takeIf { it.isNotEmpty() }?.let {
-            body.put("faceCropBase64", Base64.encodeToString(it, Base64.NO_WRAP))
-        }
         val res = Api.call("absen", body)
         val ts = parseTs(res.optLong("timestampMillis").takeIf { it > 0 })
             ?: throw ApiError("Server tidak mengembalikan waktu absensi yang valid.")
@@ -233,59 +222,12 @@ object Repo {
         return ts
     }
 
-    suspend fun submitAbsence(uid: String, emp: Employee, startDate: String, endDate: String, reason: String, category: String, photoPath: String?, timeRange: String? = null,
-                              subReason: String? = null, otherReason: String? = null) {
+    suspend fun submitAbsence(uid: String, emp: Employee, startDate: String, endDate: String, reason: String, category: String, photoPath: String?, timeRange: String? = null) {
         val body = JSONObject().put("startDate", startDate).put("endDate", endDate)
             .put("reason", reason).put("category", category).put("attachment", photoPath ?: "")
         // Hanya Izin Keluar Sementara yang membawa rentang jam "HH:mm-HH:mm".
         timeRange?.split("-")?.takeIf { it.size == 2 }?.let { body.put("fromTime", it[0]).put("toTime", it[1]) }
-        subReason?.takeIf { it.isNotBlank() }?.let { body.put("subReason", it) }
-        otherReason?.takeIf { it.isNotBlank() }?.let { body.put("otherReason", it) }
         Api.call("ajukan_izin", body)
-    }
-
-    /** Pratinjau pemotongan saldo untuk satu pengajuan cuti (mesin cuti server). */
-    suspend fun hitungCuti(startDate: String, endDate: String, subReason: String?): Map<String, Any?> {
-        val o = Api.call("hitung_cuti", JSONObject().put("startDate", startDate).put("endDate", endDate)
-            .put("subReason", subReason ?: ""))
-        return jsonMap(o)
-    }
-
-    // ---------- Password & sidik jari (tersimpan di database server) ----------
-    suspend fun passwordStatus(): Pair<Boolean, Boolean> {
-        val o = Api.call("password_status")
-        return o.optBoolean("passwordSet") to o.optBoolean("biometricEnabled")
-    }
-
-    suspend fun createPassword(pw: String): Pair<String, String> {
-        val o = Api.call("buat_password", JSONObject().put("newPassword", pw))
-        return o.optString("unlockToken") to o.optString("unlockExpiresAt")
-    }
-
-    suspend fun changePassword(current: String, newPw: String): Pair<String, String> {
-        val o = Api.call("ubah_password", JSONObject().put("currentPassword", current).put("newPassword", newPw))
-        return o.optString("unlockToken") to o.optString("unlockExpiresAt")
-    }
-
-    /** Lupa password: identitas dibuktikan ulang lewat masuk ulang Google, lalu
-     * password baru diset. Email terdaftar selalu dari akun Appwrite di server. */
-    suspend fun forgotPassword(pw: String): Pair<String, String> {
-        val o = Api.call("lupa_password", JSONObject().put("newPassword", pw))
-        return o.optString("unlockToken") to o.optString("unlockExpiresAt")
-    }
-
-    suspend fun verifyPassword(pw: String, deviceId: String): JSONObject {
-        return Api.call("verifikasi_password", JSONObject().put("password", pw).put("deviceId", deviceId))
-    }
-
-    suspend fun verifyUnlockToken(token: String, deviceId: String): JSONObject {
-        return Api.call("verifikasi_token", JSONObject().put("unlockToken", token).put("deviceId", deviceId))
-    }
-
-    suspend fun setBiometric(enabled: Boolean, unlockToken: String?) {
-        val body = JSONObject().put("enabled", enabled)
-        unlockToken?.takeIf { it.isNotBlank() }?.let { body.put("unlockToken", it) }
-        Api.call("atur_sidik_jari", body)
     }
 
     suspend fun submitLatePermission(uid: String, emp: Employee, date: String, reason: String, requestedTime: String, photoPath: String?) {

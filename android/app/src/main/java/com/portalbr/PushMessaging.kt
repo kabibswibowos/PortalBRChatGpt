@@ -8,28 +8,18 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 /** Firebase hanya dipakai untuk mengirim pemberitahuan; data resmi tetap berasal dari Appwrite. */
 object PushMessaging {
     private const val CHANNEL_ID = "belgindo_updates"
-    private const val WORK_NAME = "fcm_token_register"
     private val CHANNELS = listOf(
         "belgindo_updates" to "Informasi perusahaan",
         "belgindo_hr" to "Persetujuan dan pengajuan HR",
@@ -63,17 +53,11 @@ object PushMessaging {
         }
     }
 
-    /** RD-12: pendaftaran token FCM TIDAK lagi fire-and-forget. Pekerjaan dijalankan
-     * WorkManager dengan antrean ulang (backoff eksponensial) sehingga kegagalan
-     * jaringan saat pendaftaran tidak membuat perangkat kehilangan push. */
     fun registerToken(context: Context, token: String) {
-        val request = OneTimeWorkRequestBuilder<TokenRegisterWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .setInputData(workDataOf(TokenRegisterWorker.KEY_TOKEN to token))
-            .build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-            WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        Api.init(context.applicationContext)
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { Repo.loadUser(); Repo.registerFcmToken(context.applicationContext, token) }
+        }
     }
 
     suspend fun unregister(context: Context) {
@@ -102,25 +86,6 @@ object PushMessaging {
             .setContentIntent(pending).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
         runCatching { NotificationManagerCompat.from(context).notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification) }
     }
-}
-
-/** Pekerjaan pendaftaran token: mencoba mendaftar ke server; bila gagal, WorkManager
- * mengulang otomatis sampai berhasil (maksimal sesuai kebijakan backoff). */
-class TokenRegisterWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val token = inputData.getString(KEY_TOKEN)
-        if (token.isNullOrBlank()) return@withContext Result.failure()
-        Api.init(applicationContext)
-        try {
-            Repo.loadUser()
-            Repo.registerFcmToken(applicationContext, token)
-            Result.success()
-        } catch (e: Exception) {
-            if (runAttemptCount >= 5) Result.failure() else Result.retry()
-        }
-    }
-
-    companion object { const val KEY_TOKEN = "token" }
 }
 
 class PushMessagingService : FirebaseMessagingService() {
