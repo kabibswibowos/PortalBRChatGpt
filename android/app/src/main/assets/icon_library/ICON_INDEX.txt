@@ -16,6 +16,7 @@ All 32 illustrations supplied by the user are retained as optimized 512px WebP a
 13. 1798105939383.png -> res/drawable-nodpi/qr_verification.webp
 14. 1798105932209.png -> res/drawable-nodpi/location_map.webp
 15. 1798105778019.png -> res/drawable-nodpi/employee_profile.webp
+    (v1.4.29: gambar kartu ID diganti siluet orang sesuai permintaan; dipakai di menu bawah "Profil" dan menu samping "Profil Saya")
 16. 1798105777936.png -> res/drawable-nodpi/attendance_history.webp
 17. 1798105777368.png -> res/drawable-nodpi/overtime_clock.webp
 18. 1798105777029.png -> res/drawable-nodpi/leave_request.webp

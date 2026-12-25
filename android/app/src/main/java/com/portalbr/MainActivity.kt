@@ -202,7 +202,6 @@ private fun AppRoot(activity: Activity) {
                 birthPlace = k.birthPlace.ifBlank { draft.birthPlace },
                 birth = if (k.birthDate.isNotBlank()) k.birthDate.replace('-', '/') else draft.birth,
                 gender = k.gender.ifBlank { draft.gender },
-                religion = k.religion.ifBlank { draft.religion },
                 address = k.addressBlock().ifBlank { draft.address },
                 nikConfirmed = false
             )
@@ -261,6 +260,16 @@ private fun AppRoot(activity: Activity) {
                 if (screen is Screen.Pending || screen is Screen.Invited || screen is Screen.FaceReady || screen is Screen.Rejected) refresh()
                 else break
             }
+        } else if (screen is Screen.Home) {
+            // Sinkronkan ID/QR yang diterbitkan HR Desktop tanpa menunggu aplikasi dibuka ulang.
+            while (true) {
+                delay(20_000)
+                val current = screen as? Screen.Home ?: break
+                val latest = runCatching { Repo.employee(current.emp.uid) }.getOrNull()
+                if (latest != null && latest.employeeId != current.emp.employeeId) {
+                    screen = Screen.Home(latest)
+                }
+            }
         }
     }
 
@@ -293,7 +302,7 @@ private fun AppRoot(activity: Activity) {
                 "name" to NameFmt.title(draft.name.trim()), "email" to (u.email ?: ""), "phone" to draft.phone.trim(),
                 "address" to draft.address.trim(), "birthDate" to (validBirth(draft.birth) ?: draft.birth.trim()),
                 "nik" to draft.nik.trim(), "birthPlace" to draft.birthPlace.trim(), "gender" to draft.gender,
-                "religion" to draft.religion.trim(), "nikConfirmedMismatch" to draft.nikConfirmed,
+                "nikConfirmedMismatch" to draft.nikConfirmed,
                 "education" to mapOf("level" to draft.educationLevel.trim(), "schoolName" to draft.schoolName.trim(), "schoolCity" to draft.schoolCity.trim(), "graduationYear" to draft.graduationYear.trim()),
                 "workHistory" to listOf(
                     mapOf("company" to draft.work1Company.trim(), "position" to draft.work1Position.trim(), "duration" to draft.work1Duration.trim(), "exitYear" to draft.work1ExitYear.trim(), "reason" to draft.work1Reason.trim()),
@@ -553,7 +562,7 @@ private fun AppRoot(activity: Activity) {
                     catch (e: Exception) { notice = "Gagal mengajukan lembur: ${e.message}" }
                     finally { busy = false }
                 } },
-                onRequest = { category, startDate, endDate, reason, requestedTime, photo -> scope.launch {
+                onRequest = { category, leaveType, startDate, endDate, reason, requestedTime, photo -> scope.launch {
                     busy = true
                     var uploadedAttachmentFileId: String? = null
                     try {
@@ -569,8 +578,8 @@ private fun AppRoot(activity: Activity) {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
                                 val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentFileId = fileId; fileId
                             }
-                            Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath, requestedTime)
-                            notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
+                            Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath, requestedTime, leaveType)
+                            notice = if (category == "Cuti") "Pengajuan $leaveType berhasil dikirim dan menunggu pemeriksaan HRD." else "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
                         }
                         loadHome(s.emp)
                     } catch (e: Exception) {
@@ -643,11 +652,11 @@ private fun FeatureArtwork(
 }
 
 @Composable
-internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
+internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN", modifier: Modifier = Modifier.fillMaxWidth()) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier
     ) {
         Surface(
             color = androidx.compose.ui.graphics.Color.White,
@@ -855,7 +864,7 @@ private fun HomeScreen(
     emp: Employee, officeConfig: OfficeConfig, today: DocumentSnapshot?, history: List<DayRecord>,
     permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: DocumentSnapshot?,
     onIn: () -> Unit, onOut: () -> Unit, onStartOvertime: (String, String) -> Unit,
-    onRequest: (String, String, String, String, String?, ByteArray?) -> Unit,
+    onRequest: (String, String, String, String, String, String?, ByteArray?) -> Unit,
     onCorrection: suspend (String, String, String, String) -> Unit,
     onLogout: () -> Unit
 ) {
@@ -1170,7 +1179,7 @@ private fun HomeScreen(
                 NavigationBarItem(selected = selectedTab == 1, onClick = { navigateToTab(1) },
                     icon = { FeatureArtwork(R.drawable.attendance_history, Modifier.size(26.dp), "Riwayat") }, label = { Text("Riwayat") })
                 NavigationBarItem(selected = selectedTab == 4, onClick = { navigateToTab(4) },
-                    icon = { Icon(painterResource(R.drawable.ic_person), contentDescription = "Profil", modifier = Modifier.size(26.dp)) }, label = { Text("Profil") })
+                    icon = { FeatureArtwork(R.drawable.employee_profile, Modifier.size(26.dp), "Profil") }, label = { Text("Profil") })
             }
         }
     ) { inset ->
@@ -1400,9 +1409,13 @@ private fun HomeScreen(
                 }
                 3 -> {
                     BrandHeader("NOTIFIKASI")
+                    // Jarak antara header halaman dan isi pemberitahuan dirapikan agar daftar
+                    // tidak menempel langsung pada header.
+                    Spacer(Modifier.height(6.dp))
                     SectionHeading("Pemberitahuan perusahaan", R.drawable.notification_bell)
                     noticeStatus?.let { Text(it, color = Muted) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        // Chip filter dapat menggulir horizontal agar tidak menabrak tombol Muat ulang di layar sempit.
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("Semua", "Belum dibaca", "HR", "Umum").forEach { filter ->
                                 FilterChip(selected = noticeFilter == filter, onClick = { noticeFilter = filter }, label = { Text(filter) })
@@ -1517,7 +1530,7 @@ private fun HomeScreen(
                         }
                     }
                     Text(
-                        "Versi Android ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE} - Claude",
+                        "Versi Android ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
                         color = Muted,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -1585,7 +1598,8 @@ private fun HomeScreen(
                             Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                                 Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("${item["startDate"] ?: "—"}${if (item["endDate"] != item["startDate"]) " – ${item["endDate"]}" else ""}", color = Navy, fontWeight = FontWeight.Bold)
-                                    Text("${item["days"] ?: 0} hari · ${item["status"]?.toString()?.uppercase() ?: "PENDING"}", color = if (item["status"] == "approved") Teal else Muted, fontWeight = FontWeight.SemiBold)
+                                    item["leaveType"]?.toString()?.takeIf { it.isNotBlank() }?.let { Text(it, color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
+                                    Text("${item["days"] ?: 0} hari potongan · ${item["status"]?.toString()?.uppercase() ?: "PENDING"}", color = if (item["status"] == "approved") Teal else Muted, fontWeight = FontWeight.SemiBold)
                                     Text(item["reason"]?.toString().orEmpty(), color = Ink, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -1593,7 +1607,13 @@ private fun HomeScreen(
                     }
                 }
                 else -> {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { BrandHeader("PROFIL KARYAWAN") }; TextButton(onClick = onLogout) { Text("Keluar") } }
+                    // Header halaman profil: BrandHeader hanya selebar kontennya agar tombol Keluar
+                    // tetap terlihat di sisi kanan, lalu jarak teratur ke kartu isi di bawahnya.
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        BrandHeader("PROFIL KARYAWAN", Modifier.weight(1f, fill = false))
+                        TextButton(onClick = onLogout) { Text("Keluar") }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
                         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             if (!privateMasterPhotoUrl.isNullOrBlank()) {
@@ -1617,14 +1637,12 @@ private fun HomeScreen(
                             ProfileField("Tempat, tanggal lahir", listOf(emp.birthPlace, emp.birthDate).filter { it.isNotBlank() }.joinToString(", "))
                             ProfileField("Umur", ageFromBirth(emp.birthDate)?.let { "$it tahun" } ?: "—")
                             ProfileField("Jenis kelamin", emp.gender)
-                            ProfileField("Agama", emp.religion)
                             ProfileField("Alamat", emp.address)
                             HorizontalDivider()
                             Text("INFORMASI KEPEGAWAIAN", color = Teal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             ProfileField("ID karyawan", emp.employeeId)
                             ProfileField("Jabatan", emp.position)
                             ProfileField("Bagian / posisi pekerjaan", emp.workArea)
-                            ProfileField("Divisi", emp.division)
                             ProfileField("Status", employeeStatusLabel(emp.status))
                             ProfileField("Tanggal mulai bekerja", employeeDateLabel(emp.joinDate))
                             ProfileField("Tanggal registrasi akun", employeeDateLabel(emp.registeredAt))
@@ -1734,7 +1752,7 @@ private fun HomeScreen(
         } },
         confirmButton = { TextButton(onClick = { val r = overtimeReason.trim(); val t = overtimeEndTime.trim(); if (r.isNotEmpty() && runCatching { LocalTime.parse(t); true }.getOrDefault(false)) { showOvertime = false; overtimeReason = ""; onStartOvertime(r, t) } }) { Text("Kirim Pengajuan") } },
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
-    if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo) })
+    if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, leaveType, startDate, endDate, reason, time, photo -> showAbsence = false; onRequest(category, leaveType, startDate, endDate, reason, time, photo) })
     selectedNotice?.let { n ->
         AlertDialog(onDismissRequest = { selectedNotice = null },
             title = { Text(n["judul"].toString().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = FontWeight.Bold) },
@@ -1832,7 +1850,9 @@ private fun helpStatusLabel(status: String?): String = when (status) {
                     if (creating) {
                         OutlinedTextField(value = requestDate, onValueChange = { }, label = { Text("Tanggal") }, modifier = Modifier.fillMaxWidth().clickable {
                             val d = runCatching { LocalDate.parse(requestDate) }.getOrDefault(LocalDate.now(Config.ZONE))
-                            DatePickerDialog(ctx, { _, y, m, day -> requestDate = LocalDate.of(y, m + 1, day).toString() }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+                            DatePickerDialog(ctx, { _, y, m, day -> requestDate = LocalDate.of(y, m + 1, day).toString() }, d.year, d.monthValue - 1, d.dayOfMonth).apply {
+                                setOnShowListener { window?.setLayout((context.resources.displayMetrics.widthPixels * 0.92f).toInt(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT) }
+                            }.show()
                         }, readOnly = true, singleLine = true, trailingIcon = { FeatureArtwork(R.drawable.calendar_schedule, Modifier.size(24.dp), "Pilih tanggal") })
                         Text("Kategori", color = Muted, style = MaterialTheme.typography.labelMedium)
                         Box(Modifier.fillMaxWidth()) {
@@ -2061,12 +2081,16 @@ private fun EmployeeMonthlyCalendar(
 @Composable
 private fun UnifiedRequestDialog(
     emp: Employee, onDismiss: () -> Unit,
-    onSubmit: (String, String, String, String, String?, ByteArray?) -> Unit
+    onSubmit: (String, String, String, String, String, String?, ByteArray?) -> Unit
 ) {
     val ctx = LocalContext.current
     val categories = listOf("Datang Terlambat", "Izin Pulang Lebih Cepat", "Izin Keluar Sementara", "Tidak Masuk", "Cuti")
+    // Submenu jenis cuti: hanya tampil ketika kategori "Cuti" dipilih.
+    val leaveTypes = listOf("Cuti Menikah", "Cuti Keluarga Meninggal", "Cuti Opname (Rawat Inap)", "Cuti Bencana Alam", "Cuti Lainnya")
     var category by remember { mutableStateOf(categories[0]) }
+    var leaveType by remember { mutableStateOf(leaveTypes[0]) }
     var expanded by remember { mutableStateOf(false) }
+    var leaveExpanded by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
     var startDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
     var endDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
@@ -2080,7 +2104,9 @@ private fun UnifiedRequestDialog(
 
     fun chooseDate(initial: String, update: (String) -> Unit) {
         val d = try { LocalDate.parse(initial) } catch (_: Exception) { LocalDate.now(Config.ZONE) }
-        DatePickerDialog(ctx, { _, y, m, day -> update(LocalDate.of(y, m + 1, day).toString()) }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+        DatePickerDialog(ctx, { _, y, m, day -> update(LocalDate.of(y, m + 1, day).toString()) }, d.year, d.monthValue - 1, d.dayOfMonth).apply {
+            setOnShowListener { window?.setLayout((context.resources.displayMetrics.widthPixels * 0.92f).toInt(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT) }
+        }.show()
     }
     /** Foto pendukung selalu dikompres agar <= 2 MB. */
     fun accept(bmp: Bitmap?) {
@@ -2105,15 +2131,8 @@ private fun UnifiedRequestDialog(
     val isLate = category == "Datang Terlambat"
     val isEarlyOut = category == "Izin Pulang Lebih Cepat"
     val isTempOut = category == "Izin Keluar Sementara"
-    var leaveReason by remember { mutableStateOf("") }
-    var leaveExpanded by remember { mutableStateOf(false) }
-    val isLeave = category == "Cuti"
-    val finalReason = when {
-        !isLeave -> reason.trim()
-        leaveReason == "Lainnya" -> if (reason.isBlank()) "" else "Cuti - Lainnya: ${reason.trim()}".take(256)
-        leaveReason.isEmpty() -> ""
-        else -> "Cuti - $leaveReason"
-    }
+    val isCuti = category == "Cuti"
+    val isCutiLainnya = isCuti && leaveType == "Cuti Lainnya"
     val from = runCatching { LocalTime.parse(fromTime) }.getOrNull()
     val to = runCatching { LocalTime.parse(toTime) }.getOrNull()
     val validRange = from != null && to != null && to.isAfter(from)
@@ -2131,8 +2150,31 @@ private fun UnifiedRequestDialog(
                     categories.forEach { item ->
                         DropdownMenuItem(text = { Text(item) }, onClick = {
                             category = item; expanded = false
-                            reason = ""; leaveReason = ""
+                            if (item == "Cuti") { leaveType = leaveTypes[0]; reason = leaveTypes[0] } else if (reason in leaveTypes) reason = ""
                         })
+                    }
+                }
+            }
+            if (isCuti) {
+                Box {
+                    OutlinedButton(onClick = { leaveExpanded = true }, modifier = Modifier.fillMaxWidth()) { Text("Pilih jenis cuti: $leaveType") }
+                    DropdownMenu(expanded = leaveExpanded, onDismissRequest = { leaveExpanded = false }) {
+                        leaveTypes.forEach { jenis ->
+                            DropdownMenuItem(text = { Text(jenis) }, onClick = {
+                                leaveType = jenis; leaveExpanded = false
+                                // Jenis selain "Lainnya" otomatis menjadi alasan; "Lainnya" wajib dijelaskan sendiri.
+                                reason = if (jenis == "Cuti Lainnya") "" else jenis
+                            })
+                        }
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = TealPale), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("KETENTUAN POTONGAN SALDO CUTI", color = Teal, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                        Text("• Hari yang menempel hari merah/Minggu (H-1/H+1) → potong 3 hari", color = Navy, style = MaterialTheme.typography.bodySmall)
+                        Text("• Hari kerja biasa (Selasa–Jumat) → potong 1 hari", color = Navy, style = MaterialTheme.typography.bodySmall)
+                        Text("• Cuti Menikah: 3 hari pertama gratis · Cuti Keluarga Meninggal: 2 hari pertama gratis", color = Navy, style = MaterialTheme.typography.bodySmall)
+                        Text("• Cuti Opname & Cuti Bencana Alam: tidak memotong saldo · Cuti Lainnya: potongan ditentukan HR", color = Navy, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -2159,15 +2201,14 @@ private fun UnifiedRequestDialog(
                         isError = toTime.length == 5 && !validRange)
                 }
             }
-            if (isLeave) Box {
-                OutlinedButton(onClick = { leaveExpanded = true }, modifier = Modifier.fillMaxWidth()) { Text(if (leaveReason.isEmpty()) "Pilih alasan cuti" else "Alasan cuti: $leaveReason") }
-                DropdownMenu(expanded = leaveExpanded, onDismissRequest = { leaveExpanded = false }) {
-                    listOf("Menikah", "Keluarga meninggal", "Opname di rumah sakit", "Bencana alam", "Lainnya").forEach { item ->
-                        DropdownMenuItem(text = { Text(item) }, onClick = { leaveReason = item; leaveExpanded = false })
-                    }
-                }
+            if (!isCuti || isCutiLainnya) {
+                OutlinedTextField(
+                    value = reason, onValueChange = { reason = it },
+                    label = { Text(when { isCuti -> "Jelaskan alasan cuti (wajib)"; category == "Izin Pulang Lebih Cepat" -> "Alasan pulang lebih cepat"; else -> "Alasan" }) },
+                    minLines = 2, modifier = Modifier.fillMaxWidth()
+                )
+                if (isCutiLainnya) Text("Karena jenis cuti adalah Lainnya, potongan saldo akan ditentukan oleh HR pada aplikasi Desktop.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
-            if (!isLeave || leaveReason == "Lainnya") OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text(when (category) { "Cuti" -> "Alasan cuti"; "Izin Pulang Lebih Cepat" -> "Alasan pulang lebih cepat"; else -> "Alasan" }) }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Text("Foto pendukung dokumen (opsional, maks. 2 MB)", color = Ink, style = MaterialTheme.typography.labelLarge)
             Text(photoLabel, color = Muted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2178,8 +2219,8 @@ private fun UnifiedRequestDialog(
         } },
         confirmButton = {
             TextButton(
-                enabled = finalReason.isNotBlank() && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
-                onClick = { onSubmit(category, startDate, if (isEarlyOut || isTempOut) startDate else endDate, finalReason, if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
+                enabled = reason.isNotBlank() && startDate <= endDate && (!isLate || validTime) && (!isTempOut || validRange),
+                onClick = { onSubmit(category, if (isCuti) leaveType else "", startDate, if (isEarlyOut || isTempOut) startDate else endDate, reason.trim(), if (isLate) requestedTime else if (isTempOut) "$fromTime-$toTime" else null, photo) }
             ) { Text("Kirim") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }

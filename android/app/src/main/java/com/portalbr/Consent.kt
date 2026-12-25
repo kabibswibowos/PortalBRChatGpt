@@ -19,7 +19,7 @@ internal object Consent {
     val articles: List<Pair<String, List<String>>> = listOf(
         "Pasal 1 — Definisi" to listOf(
             "1.1 \"Data Biometrik Wajah\" adalah foto wajah, gambar wajah, serta templat/pola wajah (representasi numerik) yang dibuat dari foto wajah Karyawan.",
-            "1.2 \"Data Identitas\" adalah data pada Kartu Tanda Penduduk (KTP) Karyawan, termasuk foto KTP, Nomor Induk Kependudukan (NIK), nama, tempat dan tanggal lahir, jenis kelamin, alamat, dan agama, beserta nomor telepon/WhatsApp dan alamat surel yang didaftarkan.",
+            "1.2 \"Data Identitas\" adalah data pada Kartu Tanda Penduduk (KTP) Karyawan, termasuk foto KTP, Nomor Induk Kependudukan (NIK), nama, tempat dan tanggal lahir, jenis kelamin, alamat, beserta nomor telepon/WhatsApp dan alamat surel yang didaftarkan.",
             "1.3 \"Data Absensi\" adalah catatan waktu, lokasi, dan foto verifikasi pada saat Karyawan melakukan absen."
         ),
         "Pasal 2 — Tujuan dan Dasar Pemrosesan" to listOf(
